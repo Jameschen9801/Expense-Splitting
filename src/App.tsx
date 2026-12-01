@@ -1,3 +1,4 @@
+import { actionLabel } from './lib/audit';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
@@ -28,7 +29,7 @@ import { Group, MyGroup, Expense, Income, LedgerRecord, Saving, Transfer, Share,
 import { storage, utils } from './lib/utils';
 import { sync } from './lib/sync';
 import { useLedgerRead } from './lib/useLedgerRead';
-import { changeEntityId, changeRecord, type GroupChange } from './lib/outbox';
+import { Outbox, changeEntityId, changeRecord, type GroupChange } from './lib/outbox';
 import { Drafts } from './lib/drafts';
 import { RecordsList, type RecordItem } from './components/RecordsList';
 import { Modal } from './components/Modal';
@@ -138,6 +139,14 @@ export default function App({ initialBankInput = {} }: { initialBankInput?: Bank
   const [dataSettings, setDataSettings] = useState(false);
   const [bankSettings, setBankSettings] = useState(false);
   const [bankInstallationOpen, setBankInstallationOpen] = useState(() => location.hash === bankInstallationHash);
+  const [queueOpen, setQueueOpen] = useState(false);
+  const [queueClock, setQueueClock] = useState(Date.now);
+  useEffect(() => {
+    if (!queueOpen) return;
+    setQueueClock(Date.now());
+    const timer = window.setInterval(() => setQueueClock(Date.now()), 15000);
+    return () => window.clearInterval(timer);
+  }, [queueOpen]);
   const [bankInboxOpen, setBankInboxOpen] = useState(false);
   const [homeInboxSelect, setHomeInboxSelect] = useState(false);
   const [homeInboxData, setHomeInboxData] = useState<Record<string, Pick<Group,'bankInbox'|'bankReceiptIds'|'sharedInbox'>>>({});
@@ -385,7 +394,7 @@ export default function App({ initialBankInput = {} }: { initialBankInput?: Bank
       // The outbox is already durable even if writing the display cache fails.
       try { storage.saveGroup(merged.code, merged); }
       catch { showToast('紀錄已保存，顯示快取暫時無法更新'); }
-      if (successMessage) showToast(successMessage);
+      if (successMessage) showToast(successMessage + ' · 已存到手機');
       return true;
     } catch {
       setFormError('此裝置無法保存資料，請確認儲存空間後再試；草稿尚未清除');
@@ -1083,12 +1092,12 @@ export default function App({ initialBankInput = {} }: { initialBankInput?: Bank
                   <button
                     type="button"
                     className={`sync-status ${ledgerRead.retrying || syncStatus.syncing ? 'text-amber-700 bg-amber-50' : 'text-red-700 bg-red-50 hover:bg-red-100'}`}
-                    onClick={retryPendingMutations}
-                    disabled={ledgerRead.retrying || syncStatus.syncing}
-                    title="重新讀取雲端帳本並重試待上傳變更"
+                    onClick={() => syncStatus.pending ? setQueueOpen(true) : void retryPendingMutations()}
+                    disabled={!syncStatus.pending && ledgerRead.retrying}
+                    title={syncStatus.pending ? '查看待同步變更' : '重試同步'}
                   >
                     <RefreshCw size={13} aria-hidden="true" />
-                    {ledgerRead.retrying ? '正在核對' : syncStatus.pending > 0 ? `${!syncStatus.connected ? '離線・' : syncStatus.syncing ? '同步中 ' : '待同步 '}${syncStatus.pending} 筆` : ledgerRead.issue?.kind === 'cache' ? '暫存未完成' : ledgerRead.issue ? '重試讀取' : '重試同步'}
+                    {ledgerRead.retrying ? '正在核對' : syncStatus.pending > 0 ? `${!syncStatus.connected ? '離線・待同步 ' : syncStatus.syncing ? '同步中 ' : '待同步 '}${syncStatus.pending} 筆` : ledgerRead.issue?.kind === 'cache' ? '暫存未完成' : ledgerRead.issue ? '重試讀取' : '重試同步'}
                   </button>
                 ) : (
                   <div
@@ -1563,6 +1572,13 @@ export default function App({ initialBankInput = {} }: { initialBankInput?: Bank
       {dataSettings && <DataSettings group={currentPage === 'group' ? currentGroup : null} onClose={() => setDataSettings(false)} onOpenBankInstallation={openBankInstallation} />}
       {bankSettings && currentGroup && <Modal title="銀行與卡片設定" onClose={() => setBankSettings(false)}><React.Fragment key={currentGroup.code}><BankShortcutSettings group={currentGroup} /></React.Fragment></Modal>}
       {accountSettings && <Modal title="連結原本帳本" onClose={() => { if (!accountSync.getSnapshot().busy) setAccountSettings(false); }}><AccountSyncSettings /></Modal>}
+      {queueOpen && currentGroup && <Modal title="同步狀態" onClose={() => setQueueOpen(false)}>
+        <p role="status">{syncStatus.pending ? '已存到手機 · ' + (syncStatus.connected ? '等待雲端確認' : '連線後會自動上傳') : '已完成同步'}</p>
+        <ul className="space-y-3 my-4">{new Outbox(localStorage).list().filter(item => item.groupCode === currentGroup.code).map(({id,change}) => {
+          const record = 'expense' in change ? change.expense : 'income' in change ? change.income : 'saving' in change ? change.saving : 'draft' in change ? change.draft : 'transfer' in change ? change.transfer : undefined;
+          const at = change.meta?.at;
+          return <li className="rounded-2xl border border-line p-3" key={id}><strong>{actionLabel(change.type)}</strong><p>{record && ('desc' in record ? record.desc : record.note)} {record && 'NT$ ' + utils.fmt(record.amount)}{!record && ('name' in change ? change.name : changeEntityId(change))}</p>{at && <small>排入時間 {new Date(at).toLocaleString('zh-TW')} · 已等 {Math.max(0,Math.floor((queueClock-at)/60000))} 分鐘</small>}</li>;
+        })}</ul>{syncStatus.reason && <p>{syncStatus.reason}</p>}{syncStatus.pending > 0 && <button className="btn" disabled={syncStatus.syncing || ledgerRead.retrying} onClick={retryPendingMutations}>重試同步</button>}</Modal>}
       {homeInboxSelect && <Modal title="選擇待確認帳本" onClose={() => setHomeInboxSelect(false)}><div className="space-y-3">{inboxBooks.map(item => <button type="button" className="btn w-full justify-between" key={item.book.code} onClick={() => { enterGroup(item.group, item.book.myName); setHomeInboxSelect(false); setBankInboxOpen(true); }}><span>{item.group.name}</span><span>{(item.group.bankInbox?.length || 0) + (item.group.sharedInbox?.length || 0)} 筆待確認</span></button>)}</div></Modal>}
       {bankInboxOpen && currentGroup && <PendingInbox group={currentGroup} myName={myName} onClose={() => setBankInboxOpen(false)} onSaved={(message, date, continued) => { if (!continued) { if (date) focusSavedRecord(date); showToast(message); } }} />}
       {routingExpense&&currentGroup&&<SharedRouteFlow group={currentGroup} record={routingExpense} source="expense" onClose={()=>{setRoutingExpense(null);if(currentGroup.expenses.some(record=>record.id===routingExpense.id))toggleModal('expenseDetail',true);}} onSaved={message=>{setRoutingExpense(null);setSelectedExpense(null);showToast(message);}}/>}
