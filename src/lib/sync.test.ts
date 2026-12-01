@@ -93,6 +93,33 @@ test('伺服器已收到但回覆失敗時，重開後重試仍只產生一筆�
   assert.equal(reopened.getStatus(group.code).pending, 0);
 });
 
+test('短暫的連線錯誤會自動重送同一筆，權限錯誤會保留待同步資料', async () => {
+  const store = memoryStorage();
+  const mutationIds: string[] = [];
+  const change = { type: 'expense.put' as const, expense, meta: { id: 'one-mutation', actor: 'A', at: 2 } };
+  const engine = createSyncEngine({ getStorage: () => store, saveGroup: () => {}, send: async (_, item) => {
+    mutationIds.push(item.meta!.id);
+    if (mutationIds.length === 1) throw Object.assign(new Error('Connection interrupted'), { code: 'DISCONNECTED' });
+    return applyChange(group, item);
+  } });
+  engine.enqueue(group.code, change);
+  engine.setConnected(true);
+  assert.equal(await engine.flush(group.code), true);
+  assert.deepEqual(mutationIds, [change.meta.id, change.meta.id]);
+  assert.equal(engine.getStatus(group.code).pending, 0);
+
+  let attempts = 0;
+  const denied = createSyncEngine({ getStorage: () => store, saveGroup: () => {}, send: async () => {
+    attempts++;
+    throw Object.assign(new Error('Permission denied'), { code: 'PERMISSION_DENIED' });
+  } });
+  denied.enqueue(group.code, change);
+  denied.setConnected(true);
+  assert.equal(await denied.flush(group.code), false);
+  assert.equal(attempts, 1);
+  assert.equal(denied.getStatus(group.code).pending, 1);
+});
+
 test('離線不送出操作；恢復連線才補傳各群組', async () => {
   const store = memoryStorage();
   const sent: string[] = [];

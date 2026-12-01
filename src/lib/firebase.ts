@@ -289,9 +289,10 @@ const updateGroup = async (
 
 export const applyChangeInCloud = async (groupCode: string, change: GroupChange): Promise<Group> => {
   if(isSharedRouteChange(change))return routeSharedInCloud(groupCode,change);
-  const group = await fetchGroupOnce(groupCode);
-  if (!group) throw new Error('群組不存在');
-  if (group.security && change.type !== 'expense.linkBank' && ['expense.', 'transfer.', 'income.', 'saving.'].some(prefix => change.type.startsWith(prefix))) {
+  const recordChange = change.type !== 'expense.linkBank' && ['expense.', 'transfer.', 'income.', 'saving.'].some(prefix => change.type.startsWith(prefix));
+  const group = recordChange ? await fetchGroupOnce(groupCode) : null;
+  if (recordChange && !group) throw new Error('群組不存在');
+  if (group?.security) {
     const user = group.security.users[deviceUid];
     if (!user) throw new Error('permission_denied：此裝置尚未加入群組');
     const meta = { ...change.meta, id: change.meta?.id || crypto.randomUUID(), actor: user.name, actorUid: deviceUid, at: change.meta?.at || Date.now() };
@@ -325,7 +326,8 @@ export const applyChangeInCloud = async (groupCode: string, change: GroupChange)
       // On another-device recovery, the person completing the upload is the authenticated actor.
       entry = { ...entry, actor: user.name, actorUid: deviceUid };
       const auditRef = ref(database, 'groups/' + groupCode + '/history/' + entry.id);
-      await get(auditRef);
+      // A fresh mutation normally has no audit entry. The transaction also checks
+      // for an existing entry on the server when a previous attempt already wrote it.
       await runTransaction(auditRef, existing => existing ? undefined : withoutUndefined(entry));
     }
     return (await fetchGroupOnce(groupCode))!;

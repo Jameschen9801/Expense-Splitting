@@ -66,10 +66,21 @@ export function useLedgerRead(code: string | undefined, onGroup: (group: Group) 
         patch({ retrying: true });
         request = new AbortController();
         try {
+          const initialUpload = io.uploadStatus(code);
+          const uploadOnly = latest && !issue && initialUpload.connected && initialUpload.pending > 0;
+          if (uploadOnly) {
+            const uploaded = await withTimeout(io.flush(code), 12000, 'upload/timeout').catch(() => false);
+            if (disposed) return null;
+            if (!issue) {
+              const upload = io.uploadStatus(code);
+              if (uploaded && !upload.pending && !upload.error) return '所有待同步變更已上傳';
+              return upload.reason || '變更仍保留在此裝置，連線恢復後會繼續同步';
+            }
+          }
           // A permission error may have cancelled the old realtime listener.
           await withTimeout(attach(), 15000);
           // Empty outbox success alone never means the cloud read succeeded.
-          await withTimeout(io.flush(code), 12000, 'upload/timeout').catch(() => false);
+          if (!uploadOnly) await withTimeout(io.flush(code), 12000, 'upload/timeout').catch(() => false);
           if (disposed) return null;
           let before = sequence;
           let cloud = await withTimeout(io.read(code, request.signal), 15000);

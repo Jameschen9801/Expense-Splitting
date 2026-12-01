@@ -92,7 +92,19 @@ export function createSyncEngine(dependencies: {
             if (!item) return true;
             sending = item;
             savingAcknowledgement = false;
-            const group = await dependencies.send(code, item.change);
+            let group: Group;
+            try {
+              group = await dependencies.send(code, item.change);
+            } catch (error) {
+              let codeOrMessage = error instanceof Error ? error.message : '';
+              if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string') codeOrMessage = error.code;
+              const transient = /^(?:(?:auth|database)\/)?(?:unavailable|disconnected|network[_-]error|network-request-failed|timeout)(?:$|:)/i.test(codeOrMessage);
+              if (!transient || !connected || removed.has(code)) throw error;
+              await new Promise<void>(resolve => setTimeout(resolve, 750));
+              if (!connected || removed.has(code)) return false;
+              if (!outbox().list().some(pending => pending.id === item.id)) continue;
+              group = await dependencies.send(code, item.change);
+            }
             if (removed.has(code)) return false;
             // Keep newer queued edits over the server acknowledgement.
             savingAcknowledgement = true;
