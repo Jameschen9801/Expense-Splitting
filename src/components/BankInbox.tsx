@@ -70,7 +70,6 @@ export function BankInbox({ group, myName, onClose, onSaved, navigation }: { gro
     if (ignoring && !drafts.some(item => item.id === ignoring.id)) setIgnoring(null);
     if (routing && !drafts.some(item=>item.id===routing.draft.id)) {setRouting(null);setError('這則通知已處理，請核對最新記錄');}
   }, [group.bankInbox, editing, ignoring, routing, saving]);
-  const [overrides, setOverrides] = useState<Record<string, ExpenseForm['category']>>({});
   const [onlyOnce, setOnlyOnce] = useState<Record<string, boolean>>({});
   const preferenceKey = (shop: string) => JSON.stringify(['merchant-category-v1', group.code, owner, shop.toLocaleLowerCase()]);
   const remembered = (shop: string) => {
@@ -83,7 +82,7 @@ export function BankInbox({ group, myName, onClose, onSaved, navigation }: { gro
     const initial: RecordDraft = cached?.expenseId === draft.id ? cached : { recordType: 'expense', expenseId: draft.id,
       expense: { amount: String(draft.amount), desc: suggested?.desc || shopNames[draft.id]?.slice(0,30) || (pendingDescription(draft.desc) ? '' : draft.desc), category: suggested?.category ?? undefined, date: draft.date, payer: myName, participants: [myName], splitMode: 'equal', customShares: {} },
       transfer: { amount: '', from: myName, to: '', date: draft.date, note: '' } };
-    const category = overrides[draft.id] || (cached?.expenseId === draft.id ? cached.expense.category : undefined) || remembered(merchantFor(draft)) || initial.expense.category;
+    const category = (cached?.expenseId === draft.id ? cached.expense.category : undefined) || remembered(merchantFor(draft)) || initial.expense.category;
     return { ...initial, expense: { ...initial.expense, category } };
   };
   const open = (draft: BankDraft, session = startReviewSession(drafts.map(item => item.id), draft.id)) => {
@@ -91,14 +90,15 @@ export function BankInbox({ group, myName, onClose, onSaved, navigation }: { gro
     const initial = initialFor(draft);
     setError(''); setSeparateExpense(false); setEditing({ draft, initial });
   };
-  const confirm = async (form: ExpenseForm, keepOpen=false, reviewed=editing?.draft) => {
-    if (!reviewed || lock.current) return false;
+  const confirm = async (form: ExpenseForm, keepOpen=false) => {
+    if (!editing || lock.current) return false;
+    const reviewed = editing.draft;
     lock.current = true; setSaving(true); setError('');
     try {
       const live = sync.merge(storage.getGroup(group.code) || group);
       const draft = live.bankInbox?.find(item => item.id === reviewed.id);
       if (!draft || fingerprint(draft) !== fingerprint(reviewed)) throw new Error('這則通知已處理，請返回待確認清單');
-      if (!(editing && separateExpense) && possibleSharedMatches(draft, live.expenses).length) throw new Error('請先核對可能相同的分帳；若是另一筆消費，請勾選下方選項');
+      if (!separateExpense && possibleSharedMatches(draft, live.expenses).length) throw new Error('請先核對可能相同的分帳；若是另一筆消費，請勾選下方選項');
       const expense = bankDraftExpense(draft, form);
       const merchant = merchantFor(reviewed);
       if (merchant) expense.merchant = merchant;
@@ -114,7 +114,7 @@ export function BankInbox({ group, myName, onClose, onSaved, navigation }: { gro
       const nextId=keepOpen?nextReviewId(done,(fresh.bankInbox || []).map(item=>item.id)):undefined;
       const next=fresh.bankInbox?.find(item=>item.id===nextId);
       if(next)open(next,done);else{setEditing(null);setReview(null);}
-      onSaved(notice, editing ? expense.date : undefined, !!next); return true;
+      onSaved(notice, expense.date, !!next); return true;
     } catch (cause) { setError(cause instanceof Error ? cause.message : '確認未完成，資料仍保留'); return false; }
     finally { lock.current = false; setSaving(false); }
   };
@@ -161,15 +161,12 @@ export function BankInbox({ group, myName, onClose, onSaved, navigation }: { gro
     {error && <p role="status" className="form-error mb-4">{error}</p>}
     {drafts.length > 0 && <button type="button" className="btn btn-primary w-full mb-4" onClick={() => open(drafts[0])}>繼續確認最早一筆</button>}
     <div className="space-y-3">{drafts.map(draft => {
-      const form = initialFor(draft).expense;
       const shop = merchantFor(draft);
-      const hasMatch = possibleSharedMatches(draft, group.expenses).length > 0;
       return <article key={draft.id} className="bank-inbox-item">
-        <button type="button" className="bank-inbox-item-main" onClick={() => open(draft)}><div><strong>{shop || draft.bank}</strong><p>{form.date} · {draft.bank} 末 {draft.last4}</p>{form.desc && <p>{form.desc}</p>}</div><span className="money">NT$ {utils.fmt(Number(form.amount))}</span><ChevronRight size={17}/></button>
-        <div className="px-3 py-2"><label className="flex items-center gap-2 text-sm">分類<select className="btn btn-sm" value={form.category || ''} onChange={e => setOverrides({...overrides, [draft.id]: e.target.value as ExpenseForm['category']})}><option disabled value="">請選擇分類</option>{categories.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}</select></label>
-        {form.category && !overrides[draft.id] && <small>{remembered(shop) === form.category ? '依上次選擇' : savedBankSuggestion(rows[draft.id],shop)?.category === form.category ? 'Gemini 建議' : ''}</small>}
-        {memoryControl(draft)}
-        <div className="flex flex-wrap gap-2 mt-2"><button className="btn btn-primary btn-sm" disabled={saving || !form.category || hasMatch} onClick={() => void confirm(form,false,draft)}>確認入帳</button><button className="btn btn-sm" onClick={() => setRouting({draft,form})}>記到共用帳本</button></div></div>
+        <button type="button" className="bank-inbox-item-main" onClick={() => open(draft)}>
+          <div><strong>{shop || draft.bank}</strong><p>{draft.date} · {shop && draft.bank + ' · '}末 {draft.last4}</p></div>
+          <span className="money">NT$ {utils.fmt(draft.amount)}</span><ChevronRight size={17} aria-hidden="true"/>
+        </button>
       {possibleSharedMatches(draft, group.expenses).map(expense => <div className="shared-match-notice" key={expense.id}><strong>可能已記在分帳</strong><p>{recordDescription(expense)} · {expense.sharedSource?.groupName}<br />你的分攤 NT$ {utils.fmt(expense.amount)}</p><button type="button" className="btn btn-sm" onClick={() => { setError(''); setLinking({ draft, expense }); }}>核對並連結</button></div>)}
       <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setError(''); setIgnoring(draft); }}>忽略</button></article>;
     })}</div>
