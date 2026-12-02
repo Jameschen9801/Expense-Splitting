@@ -51,7 +51,7 @@ export default {
       }
       const url = new URL(request.url), path = url.pathname.replace(/\/$/, '') || '/';
       if (url.search) fail('invalid_request', '通知與憑證不可放在網址中');
-      if (request.method === 'GET' && path === '/health') return respond({ ok: true, version: 5, platform: 'cloudflare-workers' });
+      if (request.method === 'GET' && path === '/health') return respond({ ok: true, version: 6, platform: 'cloudflare-workers' });
       if (request.method !== 'POST') return respond({ ok: false, code: 'method_not_allowed', message: '請使用背景記帳捷徑傳送' }, 405);
       if (!['/manage', '/capture', '/suggest'].includes(path)) return respond({ ok: false, code: 'not_found', message: '找不到接收服務' }, 404);
       const body = await jsonBody(request);

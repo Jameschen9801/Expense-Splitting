@@ -31,7 +31,7 @@ export function MerchantSuggestionPanel({ owner, merchant, history, background, 
     const timeout = window.setTimeout(() => {
       controller.abort();
       setError('等待 Gemini 回覆逾時，可繼續手動確認');
-    }, 22000);
+    }, 33000);
     void requestMerchantSuggestion(owner, merchant, request.habits, controller.signal)
       .then(suggestion => { if (!controller.signal.aborted) setManual(suggestion); })
       .catch(cause => {

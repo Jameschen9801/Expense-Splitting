@@ -92,7 +92,7 @@ test('模型故障仍保留待確認消費；沒有辨識店名時不呼叫模�
   const result = await backgroundResult(drafts.find(draft => draft.desc === '暫無回覆商店').id);
   assert.equal(result.state, 'failed');
   assert.equal(book.expenses, undefined);
-  assert.equal((await db.ref('bankIngressUsers/' + uid + '/geminiQuota').get()).val().count, 1);
+  assert.equal((await db.ref('bankIngressUsers/' + uid + '/geminiQuota').get()).val().count, 2);
 });
 
 test('真實 HTTP 綁定僅存雜湊，狀態與連線測試不新增帳目', async () => {

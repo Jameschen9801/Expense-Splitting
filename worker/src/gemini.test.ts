@@ -74,6 +74,30 @@ test('模型分類、內容與失敗均以可人工接手的方式處理', async
     () => new Response(null, { status: 429 }),
     () => Response.redirect('https://example.test/', 307),
   ]) {
-    await assert.rejects(generateSuggestion('fixture-key', '陌生店家', [], async () => mock()), /可繼續手動確認/u);
+    await assert.rejects(generateSuggestion('fixture-key', '陌生店家', [], async () => mock()), /手動確認/u);
+  }
+});
+
+test('暫時的服務錯誤可重試一次，每次依序保留用量', async () => {
+  for (const initial of [() => new Response(null, { status: 503 }), () => { throw new DOMException('deadline', 'TimeoutError'); }]) {
+    let calls = 0, reserved = 0;
+    const result = await generateSuggestion('fixture-key', '測試茶行', [], async () => {
+      calls++;
+      assert.equal(calls, reserved);
+      return calls === 1 ? initial() : response('{"category":"food","desc":"測試茶行"}');
+    }, async () => { reserved++; });
+    assert.deepEqual(result, { category: 'food', desc: '測試茶行' });
+    assert.equal(calls, 2);
+  }
+});
+
+test('Gemini 額度用完時不重試，持續忙碌也只嘗試兩次', async () => {
+  for (const [status, expected] of [[429, 1], [503, 2]]) {
+    let calls = 0;
+    await assert.rejects(generateSuggestion('fixture-key', '測試商家', [], async () => {
+      calls++;
+      return new Response(null, { status });
+    }), status === 429 ? /使用額度/u : /暫時忙碌/u);
+    assert.equal(calls, expected);
   }
 });
