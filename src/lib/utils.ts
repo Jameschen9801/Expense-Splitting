@@ -36,6 +36,8 @@ export const storage = {
   saveGroup: (code: string, group: Group) => {
     localStorage.setItem(GROUP_PREFIX + code, JSON.stringify(group));
   },
+  // Refresh a secondary book without overwriting a cache that has already advanced.
+  groupCacheStamp: (code: string) => localStorage.getItem(GROUP_PREFIX + code),
   getLastGroup: (): string | null => localStorage.getItem(LAST_GROUP_KEY),
   setLastGroup: (code: string) => localStorage.setItem(LAST_GROUP_KEY, code),
   clearLastGroup: () => localStorage.removeItem(LAST_GROUP_KEY),

@@ -11,6 +11,7 @@ import { reviewLink } from '../lib/sharedInbox';
 import { memberExpenseAmount } from '../lib/sharedExpenses';
 import { possibleRouteMatches, prepareSharedRoute, routeForm, routedExpense, sharedMemberName, sharedRouteDraftOwner, sharedRoutePreferenceKey } from '../lib/sharedRouting';
 import { sync } from '../lib/sync';
+import { withTimeout } from '../lib/syncFeedback';
 import { storage, utils } from '../lib/utils';
 import { Modal } from './Modal';
 import { RecordEditor } from './RecordEditor';
@@ -34,8 +35,9 @@ export function SharedRouteFlow({group,record,source,initialForm,onClose,onSaved
   const select=async(book:MyGroup)=>{
     const generation=++loadGeneration.current;setLoading(true);setError('');setSeparate(false);setLinking(null);
     try{
-      const cached=storage.getGroup(book.code);
-      const target=sync.getStatus(group.code).connected?await fetchGroupOnce(book.code):cached;
+      const target = sync.getStatus(group.code).connected
+        ? await withTimeout(fetchGroupOnce(book.code), 8000)
+        : storage.getGroup(book.code);
       if(!target)throw new Error('請先連線載入這本共用帳本，原通知仍保留');
       const member=sharedMemberName(target,uid,book.myName);
       const saved=new Drafts(localStorage).read(target.code,owner);
@@ -43,7 +45,12 @@ export function SharedRouteFlow({group,record,source,initialForm,onClose,onSaved
       const initial:RecordDraft={recordType:'expense',expenseId:record.id,expense:form,transfer:{from:member,to:'',amount:'',date:form.date,note:''}};
       if(generation!==loadGeneration.current)return;
       setSelection({group:target,member,initial});setPreview(form);
-    }catch(cause){if(generation===loadGeneration.current)setError(cause instanceof Error?cause.message:'共用帳本無法載入，請稍後再試');}
+    }catch(cause){
+      if (generation !== loadGeneration.current) return;
+      setError(cause instanceof Error && cause.message === 'read/timeout'
+        ? '讀取共用帳本逾時。原紀錄仍保留，可再選一次帳本重試。'
+        : cause instanceof Error ? cause.message : '共用帳本無法載入，請稍後再試');
+    }
     finally{if(generation===loadGeneration.current)setLoading(false);}
   };
   useEffect(()=>{
@@ -71,7 +78,7 @@ export function SharedRouteFlow({group,record,source,initialForm,onClose,onSaved
       const amount=memberExpenseAmount(change.expense,selection.member);
       const link=syncState.links[selection.group.code];
       const review=link?.enabled&&reviewLink(link)&&change.expense.date>=link.since!;
-      onSaved(`${existing?'已保存分帳連結':'已保存共同分帳'}；${amount===0?'純代墊不計入個人支出':review?'你的分攤將送到指定個人帳本待確認':link?.enabled&&reviewLink(link)?'這筆早於同步起始日，不會補匯到個人帳本':'個人分攤同步尚未開啟，原全額不計入個人支出'}`);
+      onSaved(`${existing?'分帳連結已存到手機':'共同分帳已存到手機'}。${amount===0?'純代墊不計入個人支出':review?'你的分攤將送到指定個人帳本待確認':link?.enabled&&reviewLink(link)?'這筆早於同步起始日，不會補匯到個人帳本':'個人分攤同步尚未開啟，原全額不計入個人支出'}`);
       return true;
     }catch(cause){setError(cause instanceof Error?cause.message:'轉換未完成，原記錄仍保留');return false;}
     finally{lock.current=false;setSaving(false);}

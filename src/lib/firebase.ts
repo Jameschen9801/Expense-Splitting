@@ -10,7 +10,7 @@ import { sharedRoutingPatch, isSharedRouteChange, type SharedRouteChange } from 
 import { storage } from './utils';
 import { overlayPending, Outbox } from './outbox';
 import { excludedOnTargetChange, projectSharedDrafts, reviewLink, sharedReviewChanges } from './sharedInbox';
-import { readServerJson } from './syncFeedback';
+import { readServerJson, withTimeout } from './syncFeedback';
 import type { LinePayIndex } from './linePay';
 import type { BankGeminiSuggestion } from './merchantSuggestions';
 
@@ -360,11 +360,16 @@ export const applyChangeInCloud = async (groupCode: string, change: GroupChange)
 async function routeSharedInCloud(code: string, change: SharedRouteChange): Promise<Group> {
   const [database,{ref,get,update}]=await Promise.all([getDatabaseInstance(),import('firebase/database')]);
   const sourceRef=ref(database,'groups/'+code),targetRef=ref(database,'groups/'+change.route.groupCode);
+  // Read both books together, but a receipt already acknowledged by the source
+  // must succeed even if the destination can no longer be read.
+  const targetRead = get(targetRef).then(snapshot => ({ snapshot }), error => ({ error }));
   const sourceSnapshot=await get(sourceRef);
   if(!sourceSnapshot.exists())throw new Error('個人帳本不存在，轉換尚未完成');
   const source=normalizeGroup(sourceSnapshot.val());
   if(source.sharedRoutes?.[change.id]?.mutationId===change.meta?.id)return source;
-  const targetSnapshot=await get(targetRef);
+  const targetResult = await targetRead;
+  if ('error' in targetResult) throw targetResult.error;
+  const targetSnapshot = targetResult.snapshot;
   if(!targetSnapshot.exists())throw new Error('共用帳本不存在，原記錄仍保留');
   const target=normalizeGroup(targetSnapshot.val());
   if(change.route.mode==='create' && targetSnapshot.child('expenses/'+change.route.expenseId).exists())throw new RecordConflictError(source,change.id);
@@ -378,13 +383,21 @@ async function routeSharedInCloud(code: string, change: SharedRouteChange): Prom
     if(latest && (latest.sharedRoutes?.[change.id] || fingerprint(before)!==change.meta?.expected || other && fingerprint(existing)!==change.expectedTarget))throw new RecordConflictError(latest,change.id);
     throw error;
   }
-  // The durable marker acknowledges the whole atomic update. A cache failure
-  // after it commits must not turn a successful transfer into a second expense.
-  try{
-    const saved=await fetchGroupOnce(change.route.groupCode);
-    if(saved && typeof localStorage!=='undefined')storage.saveGroup(saved.code,overlayPending(saved,new Outbox(localStorage).list()));
-  }catch{/* Refresh when the destination is opened. */}
+  // Only the source confirmation is required to finish the queued operation.
+  // Keep the destination cache warm independently for the next time it is opened.
+  if (change.route.mode === 'create') void refreshRoutedBook(change.route.groupCode, deviceUid);
   return (await fetchGroupOnce(code)) || source;
+}
+
+async function refreshRoutedBook(code: string, uid: string) {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const stamp = storage.groupCacheStamp(code);
+    const book = await withTimeout(fetchGroupOnce(code), 8000);
+    if (book && uid === deviceUid && stamp === storage.groupCacheStamp(code)) {
+      storage.saveGroup(code, overlayPending(book, new Outbox(localStorage).list()));
+    }
+  } catch { /* The destination will refresh when opened. */ }
 }
 
 // Derived records are reconciled from current cloud data, rather than replaying
