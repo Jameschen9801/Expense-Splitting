@@ -5,6 +5,10 @@ import { addLinePayBank, addLinePayPayment, linePayPairs, parseLinePayNotificati
 import { bankNoticeMerchant } from '../../src/lib/merchantSuggestions';
 import { canSuggestInBackground, suggestBankDraft, suggestPurchase } from './gemini';
 
+const allowedOrigins = new Set([
+  'https://jameschen9801.github.io',
+  'https://expense-splitting-app.pages.dev',
+]);
 const hash = async (value: string) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)))].map(byte => byte.toString(16).padStart(2, '0')).join('');
 const randomKey = () => [...crypto.getRandomValues(new Uint8Array(32))].map(byte => byte.toString(16).padStart(2, '0')).join('');
 const validKey = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -43,7 +47,7 @@ export default {
     };
     try {
       const local = localEmulator(env), origin = request.headers.get('origin');
-      if (origin && origin !== 'https://jameschen9801.github.io' && !(local && /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin))) fail('origin_denied', '請從自己的記帳 App 操作', 403);
+      if (origin && !allowedOrigins.has(origin) && !(local && /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin))) fail('origin_denied', '請從自己的記帳 App 操作', 403);
       if (origin) headers.set('Access-Control-Allow-Origin', origin);
       if (request.method === 'OPTIONS') {
         headers.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS'); headers.set('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Expense-Key'); headers.set('Access-Control-Max-Age', '86400');

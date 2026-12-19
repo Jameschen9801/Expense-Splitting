@@ -1,9 +1,10 @@
 import { recordDescription } from '../lib/ui';
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Check, Inbox, ChevronRight } from 'lucide-react';
+import { Check, ChevronRight } from 'lucide-react';
+export { BankInboxCard } from './BankInboxCard';
 import type { BankDraft, Expense, Group, SharedDraft } from '../types';
 import { possibleSharedMatches } from '../lib/sharedExpenses';
-import { bankDraftExpense, bankDraftOwner, pendingDescription } from '../lib/bankInbox';
+import { bankDraftExpense, bankDraftOwner, defaultBankTags, pendingDescription } from '../lib/bankInbox';
 import { Drafts, type ExpenseForm, type RecordDraft } from '../lib/drafts';
 import { fingerprint } from '../lib/audit';
 import { currentDeviceUid, subscribeToBankGemini, subscribeToLinePayIndex } from '../lib/firebase';
@@ -16,18 +17,6 @@ import { SharedRouteFlow } from './SharedRouteFlow';
 import { completeReview, nextReviewId, reviewProgress, startReviewSession, type ReviewSession } from '../lib/pendingReview';
 import { bankNoticeMerchant, savedBankSuggestion, suggestionMerchant, type BankGeminiSuggestion } from '../lib/merchantSuggestions';
 import { categories } from '../lib/categories';
-
-export function BankInboxCard({ drafts, sharedDrafts = [], onOpen, compact = false, updating = false }: { drafts: BankDraft[]; sharedDrafts?: SharedDraft[]; onOpen: () => void; compact?: boolean; updating?: boolean }) {
-  const latest = [...drafts, ...sharedDrafts].sort((a,b) => b.createdAt - a.createdAt)[0];
-  const count = drafts.length + sharedDrafts.length;
-  if (compact) return <button type="button" className="pending-inbox-compact" onClick={onOpen} aria-label={count ? `繼續確認 ${count} 筆記帳` : '查看待確認記帳'}><Inbox size={20} aria-hidden="true"/><span><strong>待確認記帳{count > 0 && <b>{count}</b>}</strong><small>{updating ? '待確認資料尚待更新' : count ? '銀行通知與共用分攤，確認後才入帳' : '目前已全部處理完成'}</small></span><ChevronRight size={17} aria-hidden="true"/></button>;
-  return <section className="bank-inbox-card">
-    <div className="bank-inbox-label"><Inbox size={19} aria-hidden="true" /><span>待確認記帳</span></div>
-    <div className="bank-inbox-count"><strong>{count}</strong><span>筆等你確認</span></div>
-    <p>{latest ? 'bank' in latest ? `${drafts.length} 筆銀行通知 · ${sharedDrafts.length} 筆共用分攤` : `來自 ${latest.sharedSource.groupName} · 共用分攤` : '銀行通知與共用分攤會先放在這裡'}</p>
-    <div className="bank-inbox-footer"><span>確認後才計入帳本與統計</span><button type="button" className="btn btn-primary btn-sm" onClick={onOpen}>{count ? '繼續確認' : '查看待確認'}<ChevronRight size={16} aria-hidden="true" /></button></div>
-  </section>;
-}
 
 export function BankInbox({ group, myName, onClose, onSaved, navigation }: { group: Group; myName: string; onClose: () => void; onSaved: (message: string, date?: string, continued?:boolean) => void; navigation?: ReactNode }) {
   const drafts = [...(group.bankInbox || [])].sort((a,b) => a.createdAt - b.createdAt);
@@ -80,7 +69,7 @@ export function BankInbox({ group, myName, onClose, onSaved, navigation }: { gro
     const cached = new Drafts(localStorage).read(group.code, bankDraftOwner(myName, draft.id));
     const suggested = savedBankSuggestion(rows[draft.id], merchantFor(draft));
     const initial: RecordDraft = cached?.expenseId === draft.id ? cached : { recordType: 'expense', expenseId: draft.id,
-      expense: { amount: String(draft.amount), desc: suggested?.desc || shopNames[draft.id]?.slice(0,30) || (pendingDescription(draft.desc) ? '' : draft.desc), category: suggested?.category ?? undefined, date: draft.date, payer: myName, participants: [myName], splitMode: 'equal', customShares: {} },
+      expense: { amount: String(draft.amount), desc: suggested?.desc || shopNames[draft.id]?.slice(0,30) || (pendingDescription(draft.desc) ? '' : draft.desc), category: suggested?.category ?? undefined, date: draft.date, payer: myName, participants: [myName], splitMode: 'equal', customShares: {}, tags: defaultBankTags(draft, !!shopNames[draft.id]) },
       transfer: { amount: '', from: myName, to: '', date: draft.date, note: '' } };
     const category = (cached?.expenseId === draft.id ? cached.expense.category : undefined) || remembered(merchantFor(draft)) || initial.expense.category;
     return { ...initial, expense: { ...initial.expense, category } };
@@ -99,7 +88,7 @@ export function BankInbox({ group, myName, onClose, onSaved, navigation }: { gro
       const draft = live.bankInbox?.find(item => item.id === reviewed.id);
       if (!draft || fingerprint(draft) !== fingerprint(reviewed)) throw new Error('這則通知已處理，請返回待確認清單');
       if (!separateExpense && possibleSharedMatches(draft, live.expenses).length) throw new Error('請先核對可能相同的分帳；若是另一筆消費，請勾選下方選項');
-      const expense = bankDraftExpense(draft, form);
+      const expense = bankDraftExpense(draft, form, { linePayMatched: !!shopNames[draft.id] });
       const merchant = merchantFor(reviewed);
       if (merchant) expense.merchant = merchant;
       sync.enqueue(group.code, { type: 'bankDraft.confirm', id: draft.id, expense, meta: { id: crypto.randomUUID(), actor: myName, actorUid: currentDeviceUid(), at: Date.now(), expected: fingerprint(reviewed) } });

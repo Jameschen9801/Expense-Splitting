@@ -9,7 +9,7 @@ type Store = Pick<Storage, 'length' | 'key' | 'getItem' | 'setItem' | 'removeIte
 export type Backup = { app: 'Expense-Splitting'; version: 1; createdAt: string; entries: Record<string, string> };
 export type RestorePlan = { entries: Record<string, string>; groups: number; records: number; drafts: number; templates: number; pending: number; skipped: number };
 const MAX_BYTES = 8 * 1024 * 1024;
-const allowedKey = (key: string) => /^(warikan_my_groups|warikan_last_group|warikan_outbox_v1|warikan_group_\d{6}|warikan_(draft|cashflow_draft|templates)_v1_\d{6}_.{1,200})$/.test(key);
+const allowedKey = (key: string) => /^(warikan_my_groups|warikan_last_group|warikan_outbox_v1|warikan_group_\d{6}|warikan_budgets_v1_\d{6}|warikan_(draft|cashflow_draft|templates)_v1_\d{6}_.{1,200})$/.test(key);
 const text = (value: unknown, max = 200): value is string => typeof value === 'string' && value.length <= max;
 const recordId = (value: unknown): value is string => text(value, 150) && !!value && !/[.#$\[\]/\u0000-\u001f\u007f]/.test(value);
 const code = (value: unknown) => typeof value === 'string' && /^\d{6}$/.test(value);
@@ -112,7 +112,9 @@ function validForm(form: any, transfer = false) {
   if (transfer) return text(form.from, 100) && text(form.to, 100) && text(form.note, 1000);
   return text(form.desc, 200) && text(form.payer, 100) && names(form.participants) && ['equal', 'custom', 'percent'].includes(form.splitMode)
     && object(form.customShares) && Object.values(form.customShares).every(value => text(value, 100))
-    && (!form.category || categories.some(category => category.id === form.category));
+    && (!form.category || categories.some(category => category.id === form.category))
+    && (form.notes == null || text(form.notes, 2000))
+    && (form.tags == null || (Array.isArray(form.tags) && form.tags.length <= 20 && form.tags.every((tag: unknown) => text(tag, 60) && !!tag)));
 }
 function validPending(item: any): item is PendingChange {
   if (!object(item) || !text(item.id, 150) || !code(item.groupCode) || !object(item.change)) return false;
@@ -146,7 +148,8 @@ function validateEntry(key: string, raw: string) {
   if (key === 'warikan_my_groups') valid = Array.isArray(data) && data.length <= 1000 && data.every(item => object(item) && code(item.code) && text(item.name) && text(item.myName, 100) && (item.kind == null || ['personal','shared'].includes(item.kind)));
   else if (key === 'warikan_outbox_v1') valid = Array.isArray(data) && data.length <= 10000 && data.every(validPending) && new Set(data.map(item => item.id)).size === data.length;
   else if (key.startsWith('warikan_group_')) valid = validGroup(data) && key === 'warikan_group_' + data.code;
-  else if (key.startsWith('warikan_cashflow_draft_')) valid = object(data) && ['income','saving'].includes(data.kind) && text(data.amount,100) && text(data.desc,200) && date(data.date) && (!data.id || recordId(data.id)) && ['out','in'].includes(data.direction);
+  else if (key.startsWith('warikan_budgets_v1_')) valid = object(data) && (data.monthly == null || amount(data.monthly)) && (data.categories == null || (object(data.categories) && Object.entries(data.categories).every(([k, v]) => categories.some(c => c.id === k) && amount(v))));
+  else if (key.startsWith('warikan_cashflow_draft_')) valid = object(data) && ['income','saving'].includes(data.kind) && text(data.amount,100) && text(data.desc,200) && date(data.date) && (!data.id || recordId(data.id)) && ['out','in'].includes(data.direction) && (data.notes == null || text(data.notes, 2000)) && (data.tags == null || (Array.isArray(data.tags) && data.tags.length <= 20 && data.tags.every((tag: unknown) => text(tag, 60) && !!tag)));
   else if (key.startsWith('warikan_draft_')) valid = object(data) && ['expense', 'transfer'].includes(data.recordType) && validForm(data.expense) && validForm(data.transfer, true)
     && (!data.expenseId || text(data.expenseId, 150)) && (!data.transferId || text(data.transferId, 150));
   else if (key.startsWith('warikan_templates_')) valid = Array.isArray(data) && data.length <= 20 && data.every(item => object(item) && text(item.id, 150) && text(item.name, 100) && validForm({ ...item.form, date: '2026-01-01' }) && Number.isFinite(item.updatedAt));
@@ -250,6 +253,8 @@ export function planRestore(store: Store, backup: Backup): RestorePlan {
       const added = missing.slice(0, Math.max(0, 20 - current.length));
       result.entries[key] = JSON.stringify([...current, ...added]);
       result.templates += added.length; result.skipped += items.length - added.length;
+    } else if (key.startsWith('warikan_budgets_v1_') && !store.getItem(key)) {
+      result.entries[key] = raw;
     } else if (key === 'warikan_last_group' && !store.getItem(key)) result.entries[key] = raw;
   }
   return result;

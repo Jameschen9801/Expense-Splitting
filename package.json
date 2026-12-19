@@ -12,7 +12,8 @@
     "test:logic": "tsx --test src/lib/*.test.ts",
     "test:rules": "tsx --test scripts/database-rules.test.ts",
     "test:pwa": "tsx --test scripts/pwa.test.ts",
-    "test:background": "node scripts/test-bank-worker.mjs"
+    "test:background": "node scripts/test-bank-worker.mjs",
+    "deploy:cf": "CF_PAGES=1 npm run build && ./worker/node_modules/.bin/wrangler --cwd dist pages deploy . --project-name=expense-splitting-app --branch=main"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.1.14",

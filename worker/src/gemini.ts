@@ -1,6 +1,6 @@
 import { BankBackgroundError, taipeiToday } from '../../src/lib/bankBackground';
 import { categories } from '../../src/lib/categories';
-import { bankNoticeMerchant, merchantHabits, readMerchantHabits, readMerchantSuggestion, suggestionMerchant, type BankGeminiSuggestion } from '../../src/lib/merchantSuggestions';
+import { bankNoticeMerchant, confidentHabitSuggestion, merchantHabits, readMerchantHabits, readMerchantSuggestion, suggestionMerchant, type BankGeminiSuggestion } from '../../src/lib/merchantSuggestions';
 import { linePaySuggestions, type LinePayIndex } from '../../src/lib/linePay';
 import type { BankDraft, Expense } from '../../src/types';
 import { FirebaseRest, type Env } from './firebaseRest';
@@ -35,6 +35,8 @@ export async function suggestPurchase(request: Request, env: Env, db: FirebaseRe
   if (!merchant || !habits || Object.keys(body).length !== 2) {
     throw new BankBackgroundError('invalid_suggestion', '無法辨識商家資料，可繼續手動確認', 400);
   }
+  const localHabit = confidentHabitSuggestion(merchant, habits);
+  if (localHabit) return localHabit;
   return requestGemini(db, uid, env.GEMINI_API_KEY, merchant, habits);
 }
 
@@ -62,7 +64,8 @@ export async function suggestBankDraft(db: FirebaseRest, env: Env, uid: string, 
     const { value } = await db.request('groups/' + book + '/expenses', 'GET', undefined, { lastByDate: 400 });
     const history = Object.values(value || {}) as (Expense & { _deleted?: boolean })[];
     const habits = merchantHabits(merchant, history.filter(expense => expense && !expense._deleted));
-    const suggestion = await requestGemini(db, uid, env.GEMINI_API_KEY!, merchant, habits);
+    const localHabit = confidentHabitSuggestion(merchant, habits);
+    const suggestion = localHabit ?? await requestGemini(db, uid, env.GEMINI_API_KEY!, merchant, habits);
     finished = { ...job, state: 'ready', ...(suggestion.category ? { category: suggestion.category } : {}), desc: suggestion.desc };
   } catch { /* Manual review stays available if the optional suggestion fails. */ }
   await db.transaction(path + '/' + id, (current: BankGeminiSuggestion | null) =>

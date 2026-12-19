@@ -28,6 +28,7 @@ export const RecordsList = memo(function RecordsList({ groups, myName, personal 
       return batch.length ? [{ date, items: batch }] : [];
     });
   }, [groups, limit]);
+  const today = utils.todayStr();
   const total = Object.values(groups).reduce((sum, items) => sum + items.length, 0);
 
   return <div className="records-list">
@@ -37,7 +38,7 @@ export const RecordsList = memo(function RecordsList({ groups, myName, personal 
       <p>{filtered ? '換個關鍵字，或清除篩選再看看。' : personal ? '按下新增，記錄第一筆支出、收入或儲蓄。' : '按下新增，記錄這個帳本的第一筆花費。'}</p>
       {filtered && <button type="button" className="btn btn-ghost mt-2" onClick={onClear}>清除搜尋與篩選</button>}
     </div> : visible.map(({ date, items }) => <section className="record-day" key={date} aria-label={date === '未設定日期' ? date : utils.fmtDate(date)}>
-      {showDayHeadings && <div className="record-day-heading"><div className="record-day-date"><time dateTime={date === '未設定日期' ? undefined : date}>{recordDateLabel(date, utils.todayStr())}</time><span>{groups[date].length} 筆</span></div>{(() => {
+      {showDayHeadings && <div className="record-day-heading"><div className="record-day-date"><time dateTime={date === '未設定日期' ? undefined : date}>{recordDateLabel(date, today)}</time><span>{groups[date].length} 筆</span></div>{(() => {
         const rows=groups[date],total=recordTotals(rows,myName,personal);
         const hasExpense=rows.some(row=>row.type==='expense'),hasSaving=rows.some(row=>row.type==='saving');
         const savingCents=rows.reduce((sum,row)=>sum+(row.type==='saving'?(row.direction==='in'?-1:1)*utils.toCents(row.amount):0),0);
@@ -48,7 +49,7 @@ export const RecordsList = memo(function RecordsList({ groups, myName, personal 
         if(item.type==='income'||item.type==='saving'){
           const label=item.type==='income'?'收入':item.direction==='in'?'儲蓄轉回':'存入儲蓄';
           const title=recordDescription(item,item.type);
-          return <button type="button" key={item.id} className="record-row" onClick={()=>onCashflow?.(item,item.type)} aria-label={`${title}，${label} NT$${utils.fmt(item.amount)}`}><span className="record-kind">{item.type==='income'?<TrendingUp size={20}/>:<PiggyBank size={20}/>}</span><div className="min-w-0"><div className="record-name">{title}</div><div className="record-meta">{label}{item.date>utils.todayStr()?' · 預排':''}</div></div><div className="record-amount"><div className="record-amount-label">{label}</div><div className={`money ${item.type==='income'?'finance-income':''}`}><span className="currency">NT$</span>{utils.fmt(item.amount)}</div></div></button>;
+          return <button type="button" key={item.id} className="record-row" onClick={()=>onCashflow?.(item,item.type)} aria-label={`${title}，${label} NT$${utils.fmt(item.amount)}`}><span className="record-kind">{item.type==='income'?<TrendingUp size={20}/>:<PiggyBank size={20}/>}</span><div className="min-w-0"><div className="record-name">{title}</div><div className="record-meta">{label}{item.date>today?' · 預排':''}{item.notes?' · 有備註':''}</div>{!!item.tags?.length && <div className="record-row-tags">{item.tags.slice(0,3).map(tag=><span key={tag}>{tag}</span>)}{item.tags.length>3&&<span>+{item.tags.length-3}</span>}</div>}</div><div className="record-amount"><div className="record-amount-label">{label}</div><div className={`money ${item.type==='income'?'finance-income':''}`}><span className="currency">NT$</span>{utils.fmt(item.amount)}</div></div></button>;
         }
         if (item.type === 'expense') {
           const myCost = memberExpenseAmount(item, myName);
@@ -60,7 +61,8 @@ export const RecordsList = memo(function RecordsList({ groups, myName, personal 
             <span className="record-kind"><CategoryIcon category={item.category} /></span>
             <div className="min-w-0">
               <div className="record-name">{title}</div>
-              <div className="record-meta">{personal ? (item.sharedSource ? `分攤 · ${item.sharedSource.groupName}` : categoryLabel(item.category))+(item.date>utils.todayStr()?' · 預排':'') : item.payer + '先付 NT$' + utils.fmt(item.amount)}</div>
+              <div className="record-meta">{personal ? (item.sharedSource ? `分攤 · ${item.sharedSource.groupName}` : categoryLabel(item.category))+(item.date>today?' · 預排':'')+(item.notes?' · 有備註':'') : item.payer + '先付 NT$' + utils.fmt(item.amount)+(item.notes?' · 有備註':'')}</div>
+              {!!item.tags?.length && <div className="record-row-tags">{item.tags.slice(0,3).map(tag=><span key={tag}>{tag}</span>)}{item.tags.length>3&&<span>+{item.tags.length-3}</span>}</div>}
             </div>
             {showAmount && <div className={`record-amount ${!personal ? 'record-own-expense' : ''}`}><div className="record-amount-label">{personal ? '支出' : '你的分攤'}</div>
               <div className={`money ${shownAmount.length > 11 ? 'amount-long' : ''}`}><span className="currency">NT$</span>{shownAmount}</div>

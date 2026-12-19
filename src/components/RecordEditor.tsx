@@ -4,6 +4,10 @@ import type { ExpenseCategory, Group } from '../types';
 import { Drafts, DraftWriter, type RecordDraft, type ExpenseForm, type TransferForm } from '../lib/drafts';
 import { categories, defaultExpenseCategory } from '../lib/categories';
 import { utils } from '../lib/utils';
+import { CategoryIcon } from './CategoryIcon';
+import { TagPicker, suggestLedgerTags } from './TagPicker';
+import { currencies, convertToTwd, defaultRateFor, formatForeignNote, mergeForeignNote, saveRate, type CurrencyCode } from '../lib/currency';
+import { expandSchedule, type ScheduleMode } from '../lib/recurring';
 import { Modal } from './Modal';
 import type { KeyboardField } from './KeyboardInputBar';
 import { expenseFormForLedger, isPersonalLedger } from '../lib/ledgers';
@@ -11,10 +15,12 @@ import { pureAdvance } from '../lib/sharedRouting';
 import { MerchantSuggestionPanel } from './MerchantSuggestion';
 import type { BankGeminiSuggestion } from '../lib/merchantSuggestions';
 
+export type RecordSchedule = { mode: ScheduleMode; count: number };
+
 // Typing stays in this component instead of rerendering balances, filters and the group page.
 export function RecordEditor({ group, myName, initial, isSaving, error, clearError, onClose, onExpense, onTransfer, bankReview = false, sharedReview = false, draftOwner = myName, notice, entryDate = utils.todayStr(), reviewProgress, title, submitLabel, lockPayer = false, onRouteShared, onFormChange, linePayMerchant, suggestionMerchant, backgroundSuggestion }: {
   group: Group; myName: string; initial: RecordDraft; isSaving: boolean; error: string; clearError: () => void;
-  onClose: () => void; onExpense: (form: ExpenseForm, keepOpen: boolean) => Promise<boolean>;
+  onClose: () => void; onExpense: (form: ExpenseForm, keepOpen: boolean, schedule?: RecordSchedule) => Promise<boolean>;
   onTransfer: (form: TransferForm) => Promise<boolean>;
   bankReview?: boolean; draftOwner?: string;
   sharedReview?: boolean;
@@ -35,6 +41,21 @@ export function RecordEditor({ group, myName, initial, isSaving, error, clearErr
   const [localError, setLocalError] = useState('');
   const isEditingExpense = !!initial.expenseId;
   const isEditingTransfer = !!initial.transferId;
+  const [fxCurrency, setFxCurrency] = useState<CurrencyCode>('JPY');
+  const [fxAmount, setFxAmount] = useState('');
+  const [fxRate, setFxRate] = useState(() => String(typeof localStorage !== 'undefined' ? defaultRateFor(localStorage, 'JPY') : 0.215));
+  const [scheduleMode, setScheduleMode] = useState<ScheduleMode>('once');
+  const [scheduleCount, setScheduleCount] = useState('3');
+  const tagSuggestions = useMemo(() => suggestLedgerTags(group), [group]);
+  const canSchedule = !isEditingExpense && !bankReview && !sharedReview;
+  const fxPreview = useMemo(() => convertToTwd(parseFloat(fxAmount), parseFloat(fxRate)), [fxAmount, fxRate]);
+  const schedulePreview = useMemo(() => {
+    if (!canSchedule || scheduleMode === 'once') return null;
+    const amt = parseFloat(expForm.amount);
+    const cnt = parseInt(scheduleCount, 10);
+    if (!Number.isFinite(amt) || amt <= 0 || !Number.isInteger(cnt) || cnt < 2 || cnt > 36 || !/^\d{4}-\d{2}-\d{2}$/.test(expForm.date)) return null;
+    try { return expandSchedule(expForm.date, amt, scheduleMode, cnt); } catch { return null; }
+  }, [canSchedule, scheduleMode, scheduleCount, expForm.amount, expForm.date]);
   const formError = localError || error;
   const setFormError = (value: string) => { setLocalError(value); if (!value) clearError(); };
   const finished = useRef(false);
@@ -46,6 +67,7 @@ export function RecordEditor({ group, myName, initial, isSaving, error, clearErr
     desc: '', amount: '', date: entryDate, category: defaultExpenseCategory,
     payer: group.members.includes(myName) ? myName : group.members[0] || '',
     participants: [...group.members], splitMode: 'equal', customShares: {},
+    tags: [], notes: '',
   });
   const writeDraft = () => {
     if (finished.current) return;
@@ -83,13 +105,18 @@ export function RecordEditor({ group, myName, initial, isSaving, error, clearErr
     setFormError('');
     finished.current = true;
     writer.current!.cancel();
-    const saved = recordType === 'expense' ? await onExpense(expForm, keepOpen) : await onTransfer(tfForm);
+    const schedule: RecordSchedule | undefined = canSchedule && scheduleMode !== 'once'
+      ? { mode: scheduleMode, count: parseInt(scheduleCount, 10) }
+      : undefined;
+    const saved = recordType === 'expense' ? await onExpense(expForm, keepOpen, schedule) : await onTransfer(tfForm);
     if (!saved) {
       finished.current = false;
       writer.current!.schedule(writeDraft);
     } else if (keepOpen && !bankReview && !sharedReview) {
       finished.current = false;
       setExpForm({ ...defaults(), date: expForm.date });
+      setScheduleMode('once');
+      setFxAmount('');
       const from = defaults().payer;
       setTfForm({ from, to: group.members.find(name => name !== from) || '', amount: '', note: '', date: expForm.date });
     }
@@ -175,11 +202,24 @@ export function RecordEditor({ group, myName, initial, isSaving, error, clearErr
                   </Fragment>
                 )}
                 <div className="field">
-                  <label className="field-label" htmlFor="expense-category">分類</label>
-                  <select id="expense-category" value={expForm.category || (bankReview ? '' : defaultExpenseCategory)} onChange={event => setExpForm({ ...expForm, category: event.target.value as ExpenseCategory })}>
-                    {bankReview && <option value="" disabled>請選擇分類</option>}
-                    {categories.map(category => <option key={category.id} value={category.id}>{category.label}</option>)}
-                  </select>
+                  <span className="field-label" id="expense-category-label">分類{bankReview && !expForm.category ? '（必選）' : ''}</span>
+                  <div className="category-grid" role="group" aria-labelledby="expense-category-label">
+                    {categories.map(category => {
+                      const active = expForm.category === category.id;
+                      return (
+                        <button
+                          type="button"
+                          key={category.id}
+                          aria-pressed={active}
+                          className="category-pill"
+                          onClick={() => { setExpForm({ ...expForm, category: category.id }); setFormError(''); }}
+                        >
+                          <CategoryIcon category={category.id} size={16} />
+                          <span>{category.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
                 <div className="field">
                   <label className="field-label" htmlFor="expense-description">說明（選填）</label>
@@ -192,6 +232,146 @@ export function RecordEditor({ group, myName, initial, isSaving, error, clearErr
                   <label className="field-label" htmlFor="expense-date">日期</label>
                   <input id="expense-date" type="date" value={expForm.date} onChange={e => setExpForm({ ...expForm, date: e.target.value })} />
                 </div>
+                {!sharedReview && (
+                  <div className="field">
+                    <span className="field-label">付款標籤（選填）</span>
+                    <TagPicker
+                      tags={expForm.tags || []}
+                      suggestions={tagSuggestions}
+                      disabled={isSaving}
+                      onChange={tags => setExpForm({ ...expForm, tags })}
+                    />
+                  </div>
+                )}
+                {!sharedReview && (
+                  <details className="expense-more" open={!!expForm.notes || scheduleMode !== 'once'}>
+                    <summary>更多選項（外幣換算{canSchedule ? '・重複／分期' : ''}・備註）</summary>
+                    <div className="expense-more-body">
+                      <div className="fx-box">
+                        <div className="field-label">外幣換算成台幣</div>
+                        <div className="fx-grid">
+                          <div>
+                            <label className="fx-field-label" htmlFor="fx-currency">幣別</label>
+                            <select
+                              id="fx-currency"
+                              value={fxCurrency}
+                              onChange={e => {
+                                const next = e.target.value as CurrencyCode;
+                                setFxCurrency(next);
+                                setFxRate(String(defaultRateFor(localStorage, next)));
+                              }}
+                            >
+                              {currencies.map(c => <option key={c.code} value={c.code}>{c.label}</option>)}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="fx-field-label" htmlFor="fx-amount">外幣金額</label>
+                            <input
+                              id="fx-amount"
+                              type="number"
+                              inputMode="decimal"
+                              min="0"
+                              step="any"
+                              placeholder="0"
+                              value={fxAmount}
+                              onChange={e => setFxAmount(e.target.value)}
+                            />
+                          </div>
+                          <div>
+                            <label className="fx-field-label" htmlFor="fx-rate">匯率</label>
+                            <input
+                              id="fx-rate"
+                              type="number"
+                              inputMode="decimal"
+                              min="0"
+                              step="any"
+                              placeholder="匯率"
+                              value={fxRate}
+                              onChange={e => setFxRate(e.target.value)}
+                            />
+                          </div>
+                        </div>
+                        {fxPreview !== null && (
+                          <div className="fx-preview">
+                            <span>約 <strong>NT$ {utils.fmt(fxPreview)}</strong></span>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              onClick={() => {
+                                const rateNum = parseFloat(fxRate);
+                                const amtNum = parseFloat(fxAmount);
+                                saveRate(localStorage, fxCurrency, rateNum);
+                                const fxNote = formatForeignNote(fxCurrency, amtNum, rateNum);
+                                setExpForm(f => ({
+                                  ...f,
+                                  amount: String(fxPreview),
+                                  notes: mergeForeignNote(f.notes || '', fxNote),
+                                }));
+                                setFormError('');
+                              }}
+                            >
+                              套用台幣金額
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {canSchedule && (
+                        <div className="schedule-box">
+                          <div className="field-label">重複與分期</div>
+                          <div className="schedule-modes" role="group" aria-label="重複與分期方式">
+                            {([
+                              { id: 'once', label: '單次' },
+                              { id: 'monthly', label: '每月固定' },
+                              { id: 'installment', label: '分期均攤' },
+                            ] as const).map(opt => (
+                              <button
+                                type="button"
+                                key={opt.id}
+                                aria-pressed={scheduleMode === opt.id}
+                                onClick={() => setScheduleMode(opt.id)}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                          {scheduleMode !== 'once' && (
+                            <div className="schedule-count-row">
+                              <label htmlFor="expense-schedule-count">總期數（2–36 期）</label>
+                              <input
+                                id="expense-schedule-count"
+                                type="number"
+                                inputMode="numeric"
+                                min="2"
+                                max="36"
+                                value={scheduleCount}
+                                onChange={e => setScheduleCount(e.target.value)}
+                              />
+                            </div>
+                          )}
+                          {schedulePreview && (
+                            <p className="schedule-preview">
+                              將建立 {schedulePreview.length} 筆（{schedulePreview[0].date} ～ {schedulePreview[schedulePreview.length - 1].date}），每期約 NT$ {utils.fmt(schedulePreview[0].amount)}
+                              {scheduleMode === 'installment' ? `（總額 NT$ ${utils.fmt(parseFloat(expForm.amount))}）` : ''}
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="field mb-0">
+                        <label className="field-label" htmlFor="expense-notes">備註（選填）</label>
+                        <textarea
+                          id="expense-notes"
+                          rows={2}
+                          maxLength={2000}
+                          value={expForm.notes || ''}
+                          placeholder="記錄發票號碼、外幣原價、商品細節…"
+                          onChange={e => setExpForm({ ...expForm, notes: e.target.value })}
+                        />
+                      </div>
+                    </div>
+                  </details>
+                )}
                 {!personal && <><div className="field">
                   <label className="field-label" htmlFor="expense-payer">誰先付款</label>
                   <select id="expense-payer" value={expForm.payer} disabled={lockPayer} onChange={e => setExpForm({ ...expForm, payer: e.target.value })}>
@@ -287,7 +467,7 @@ export function RecordEditor({ group, myName, initial, isSaving, error, clearErr
                           </div>
                         ))}
                         <div className="flex items-center justify-between mt-1 pt-2 border-t border-line">
-                          <span className={`text-xs tracking-wider ${Math.abs(remaining) < 0.01 ? 'text-green-600' : remaining < 0 ? 'text-red-500' : 'text-ink-3'}`}>
+                          <span className={`text-xs tracking-wider ${Math.abs(remaining) < 0.01 ? 'text-green-600' : remaining < 0 ? 'text-red-700' : 'text-ink-3'}`}>
                             剩餘：{remaining < 0 ? '-' : ''}{unit}{utils.fmt(Math.abs(remaining))}
                           </span>
                           {canAutoFill && (

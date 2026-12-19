@@ -1,9 +1,19 @@
 import { Group, MyGroup, Settlement, Expense, Share } from '../types';
+import { idbGetGroup, idbSaveGroup } from './idbCache';
 
 const MY_GROUPS_KEY = 'warikan_my_groups';
 const GROUP_PREFIX = 'warikan_group_';
 const LAST_GROUP_KEY = 'warikan_last_group';
+const LOCAL_HISTORY_LIMIT = 30;
 const moneyFormatter = new Intl.NumberFormat('zh-TW', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+function compactForLocalStorage(group: Group): Group {
+  if (!group.history) return group;
+  const entries = Object.entries(group.history);
+  if (entries.length <= LOCAL_HISTORY_LIMIT) return group;
+  const recent = entries.sort(([, a], [, b]) => b.at - a.at).slice(0, LOCAL_HISTORY_LIMIT);
+  return { ...group, history: Object.fromEntries(recent) };
+}
 
 export const storage = {
   getMyGroups: (): MyGroup[] => {
@@ -34,7 +44,17 @@ export const storage = {
     }
   },
   saveGroup: (code: string, group: Group) => {
-    localStorage.setItem(GROUP_PREFIX + code, JSON.stringify(group));
+    void idbSaveGroup(code, group);
+    localStorage.setItem(GROUP_PREFIX + code, JSON.stringify(compactForLocalStorage(group)));
+  },
+  getGroupAsync: async (code: string): Promise<Group | null> => {
+    const local = storage.getGroup(code);
+    if (local) return local;
+    const cached = await idbGetGroup(code);
+    if (cached) {
+      try { localStorage.setItem(GROUP_PREFIX + code, JSON.stringify(compactForLocalStorage(cached))); } catch { /* idb remains source */ }
+    }
+    return cached;
   },
   // Refresh a secondary book without overwriting a cache that has already advanced.
   groupCacheStamp: (code: string) => localStorage.getItem(GROUP_PREFIX + code),

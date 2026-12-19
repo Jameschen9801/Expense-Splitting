@@ -62,6 +62,17 @@ export function merchantHabits(merchant: string, history: readonly Expense[]): M
   return [...counts].map(([category, count]) => ({ category, count })).sort((a, b) => b.count - a.count);
 }
 
+export function confidentHabitSuggestion(merchant: string, habits: readonly MerchantHabit[]): MerchantSuggestion | null {
+  const cleanMerchant = suggestionMerchant(merchant);
+  if (!cleanMerchant || !habits.length) return null;
+  const total = habits.reduce((sum, item) => sum + item.count, 0);
+  if (total < 3) return null;
+  const sorted = [...habits].sort((a, b) => b.count - a.count);
+  const top = sorted[0];
+  if (!categoryIds.has(top.category) || top.count / total < 0.8) return null;
+  return { category: top.category, desc: cleanMerchant.slice(0, 30) };
+}
+
 export function readMerchantHabits(value: unknown): MerchantHabit[] | null {
   if (!Array.isArray(value) || value.length > 6) return null;
   const seen = new Set<string>();

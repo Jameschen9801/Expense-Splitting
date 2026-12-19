@@ -4,7 +4,7 @@ import { actionLabel } from './lib/audit';
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useMemo, useRef, useCallback, useSyncExternalStore } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback, useSyncExternalStore, lazy, Suspense } from 'react';
 import {
   ArrowLeft,
   Plus,
@@ -33,34 +33,38 @@ import { Outbox, changeEntityId, changeRecord, type GroupChange } from './lib/ou
 import { Drafts } from './lib/drafts';
 import { RecordsList, type RecordItem } from './components/RecordsList';
 import { Modal } from './components/Modal';
-import { RecordEditor } from './components/RecordEditor';
-import { Statistics } from './components/Statistics';
-import { StatisticsRecords, statisticsDetailTitle } from './components/StatisticsRecords';
+import { RecordEditor, type RecordSchedule } from './components/RecordEditor';
 import { RecordDateNavigator } from './components/RecordDateNavigator';
-import { dayInMonth, recordGroups, recordTotals, resetRecordQuery, type StatisticsDetail } from './lib/recordViews';
+import { dayInMonth, detailCategoryLabel, recordGroups, recordTotals, resetRecordQuery, type StatisticsDetail } from './lib/recordViews';
 import { recordDateLabel, recordDescription } from './lib/ui';
 import { readRecordView, saveRecordView, recordSearchQuery, type RecordView } from './lib/recordNavigation';
 import { CashflowEditor, EntryKindTabs } from './components/CashflowEditor';
 import { RecordProvenance } from './components/RecordProvenance';
-import { FinanceTotals } from './components/PersonalStatistics';
-import { cashflowValue, personalPeriodLabel, type CashflowForm, type CashflowKind } from './lib/personalFinance';
-import { HistoryLog } from './components/HistoryLog';
-import { DataSettings } from './components/DataSettings';
-import { BankImport } from './components/BankImport';
-import { BankInboxCard } from './components/BankInbox';
-import { PendingInbox } from './components/SharedInbox';
-import { SharedRouteFlow } from './components/SharedRouteFlow';
+import { FinanceTotals } from './components/FinanceTotals';
+import { cashflowValue, personalPeriodLabel, sanitizeNotes, sanitizeTags, type CashflowForm, type CashflowKind } from './lib/personalFinance';
+import { budgetStorageKey, evaluateBudget, readBudget } from './lib/budgets';
+import { expandSchedule, scheduledDescription } from './lib/recurring';
+import { idbDeleteGroup } from './lib/idbCache';
+import { BankInboxCard } from './components/BankInboxCard';
 import { isSharedRouteChange, routeExpenseForm, sharedRouteDraftOwner } from './lib/sharedRouting';
-import { BankSetup } from './components/BankSetup';
-import { BankInstallation } from './components/BankInstallation';
 import { bankInstallationHash } from './lib/bankInstallation';
-import { BankShortcutSettings } from './components/BankShortcutSettings';
-import { AccountSyncSettings } from './components/AccountSyncSettings';
 import { accountSync } from './lib/accountSync';
 import { personalLedgerSync } from './lib/personalLedgerSync';
-import { PersonalLedgerSyncSettings } from './components/PersonalLedgerSyncSettings';
 import { possibleBankMatches } from './lib/sharedExpenses';
-import { DeleteLedgerDialog } from './components/DeleteLedgerDialog';
+
+const Statistics = lazy(() => import('./components/Statistics').then(m => ({ default: m.Statistics })));
+const StatisticsRecords = lazy(() => import('./components/StatisticsRecords').then(m => ({ default: m.StatisticsRecords })));
+const HistoryLog = lazy(() => import('./components/HistoryLog').then(m => ({ default: m.HistoryLog })));
+const DataSettings = lazy(() => import('./components/DataSettings').then(m => ({ default: m.DataSettings })));
+const BankImport = lazy(() => import('./components/BankImport').then(m => ({ default: m.BankImport })));
+const PendingInbox = lazy(() => import('./components/SharedInbox').then(m => ({ default: m.PendingInbox })));
+const SharedRouteFlow = lazy(() => import('./components/SharedRouteFlow').then(m => ({ default: m.SharedRouteFlow })));
+const BankSetup = lazy(() => import('./components/BankSetup').then(m => ({ default: m.BankSetup })));
+const BankInstallation = lazy(() => import('./components/BankInstallation').then(m => ({ default: m.BankInstallation })));
+const BankShortcutSettings = lazy(() => import('./components/BankShortcutSettings').then(m => ({ default: m.BankShortcutSettings })));
+const AccountSyncSettings = lazy(() => import('./components/AccountSyncSettings').then(m => ({ default: m.AccountSyncSettings })));
+const PersonalLedgerSyncSettings = lazy(() => import('./components/PersonalLedgerSyncSettings').then(m => ({ default: m.PersonalLedgerSyncSettings })));
+const DeleteLedgerDialog = lazy(() => import('./components/DeleteLedgerDialog').then(m => ({ default: m.DeleteLedgerDialog })));
 import { takeBankRequest, type BankInput } from './lib/bankShortcuts';
 import { fingerprint } from './lib/audit';
 import { categories, categoryLabel, defaultExpenseCategory } from './lib/categories';
@@ -89,6 +93,9 @@ const groupTabs = [
   { id: 'stats', label: '統計', icon: ChartPie },
   { id: 'members', label: '成員', icon: Users },
 ] as const;
+
+const statisticsDetailTitle = (detail: StatisticsDetail) => detail.tag ? `${detail.tag}明細` : detailCategoryLabel(detail.category) + '明細';
+const lazyFallback = <div className="lazy-loading" role="status">載入中…</div>;
 
 const editableShares = (expense: Expense) => {
   if (expense.splitMode === 'percent') {
@@ -132,6 +139,12 @@ export default function App({ initialBankInput = {} }: { initialBankInput?: Bank
   const [recordView, setRecordView] = useState<'day'|'month'>('day');
   const [statsPeriod, setStatsPeriod] = useState(utils.todayStr().slice(0,7));
   const [statisticsDetail, setStatisticsDetail] = useState<StatisticsDetail|null>(null);
+  const [budgetVersion, setBudgetVersion] = useState(0);
+  useEffect(() => {
+    const refresh = () => setBudgetVersion(v => v + 1);
+    window.addEventListener('warikan:budget-changed', refresh);
+    return () => window.removeEventListener('warikan:budget-changed', refresh);
+  }, []);
   const statisticsScroll = useRef(0);
   const tabScroll = useRef<Partial<Record<typeof groupTabs[number]['id'],number>>>({});
   const [statsVisited,setStatsVisited] = useState(false);
@@ -252,6 +265,14 @@ export default function App({ initialBankInput = {} }: { initialBankInput?: Bank
   }, [currentPage, inboxCodes]);
   const memberMonths = useMemo(() => [...new Set([utils.todayStr().slice(0,7), ...[...(currentGroup?.expenses || []), ...(currentGroup?.transfers || []),...(currentGroup?.incomes || []),...(currentGroup?.savings || [])].map(record => record.date?.slice(0, 7)).filter(Boolean)])].sort().reverse(), [currentGroup?.expenses, currentGroup?.transfers,currentGroup?.incomes,currentGroup?.savings, personal]);
   const personalTotal = useMemo(() => (currentGroup?.expenses || []).filter(record => !recordMonth || record.date?.startsWith(recordMonth + '-')).reduce((sum, record) => sum + utils.toCents(record.amount), 0), [currentGroup?.expenses, recordMonth]);
+  const overviewBudget = useMemo(() => {
+    if (!currentGroup || !isPersonalLedger(currentGroup)) return null;
+    const period = recordMonth && /^\d{4}-\d{2}$/.test(recordMonth) ? recordMonth : utils.todayStr().slice(0, 7);
+    const limit = readBudget(localStorage, currentGroup.code).monthly;
+    if (!limit) return null;
+    const monthSpent = currentGroup.expenses.filter(record => record.date?.startsWith(period + '-')).reduce((sum, record) => sum + utils.toCents(record.amount), 0);
+    return { period, ...evaluateBudget(limit, monthSpent, period) };
+  }, [currentGroup, recordMonth, budgetVersion]);
   const personalIncomeTotal=useMemo(()=>(currentGroup?.incomes||[]).filter(record=>!recordMonth||record.date.startsWith(recordMonth+'-')).reduce((sum,record)=>sum+utils.toCents(record.amount),0),[currentGroup?.incomes,recordMonth]);
   useEffect(() => { ensureDeviceIdentity().then(setDeviceUid).catch(() => {}); }, []);
   useEffect(() => {
@@ -494,9 +515,13 @@ export default function App({ initialBankInput = {} }: { initialBankInput?: Bank
     const mg = myGroups.find(g => g.code === code);
     if (!mg) return;
     const data = storage.getGroup(code);
-    if (!data) return;
-
-    enterGroup(data, mg.myName);
+    if (data) {
+      enterGroup(data, mg.myName);
+      return;
+    }
+    void storage.getGroupAsync(code).then(cached => {
+      if (cached) enterGroup(cached, mg.myName);
+    });
   };
 
   const openSharedSource = async (expense: Expense) => {
@@ -636,7 +661,9 @@ export default function App({ initialBankInput = {} }: { initialBankInput?: Bank
       participants: [...e.participants],
       splitMode: e.splitMode,
       category: e.category || 'other',
-      customShares
+      customShares,
+      tags: e.tags ? [...e.tags] : [],
+      notes: e.notes || '',
     });
 
     setModals(prev => ({ ...prev, expenseDetail: false, addRecord: true }));
@@ -659,13 +686,15 @@ export default function App({ initialBankInput = {} }: { initialBankInput?: Bank
       splitMode: expense.splitMode,
       category: expense.category || 'other',
       customShares,
+      tags: expense.tags ? [...expense.tags] : [],
+      notes: expense.notes || '',
     });
     setFormError('');
     setRecordType('expense');
     setModals(prev => ({ ...prev, expenseDetail: false, addRecord: true }));
   };
 
-  const addExpense = async (form: ExpenseForm, keepOpen = false): Promise<boolean> => {
+  const addExpense = async (form: ExpenseForm, keepOpen = false, schedule?: RecordSchedule): Promise<boolean> => {
     if (!currentGroup) return false;
     form = expenseFormForLedger(currentGroup, form);
     const { desc, amount, payer, participants, splitMode, date, customShares } = form;
@@ -676,6 +705,9 @@ export default function App({ initialBankInput = {} }: { initialBankInput?: Bank
     if (!payer || !currentGroup.members.includes(payer)) { setFormError('請選擇有效付款人'); return false; }
     if (participants.length === 0 || participants.some(name => !currentGroup.members.includes(name))) { setFormError('請選擇有效的分攤對象'); return false; }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { setFormError('請填寫日期'); return false; }
+    let cleanedNotes: string | undefined;
+    try { cleanedNotes = sanitizeNotes(form.notes); } catch (cause) { setFormError((cause as Error).message); return false; }
+    const cleanedTags = sanitizeTags(form.tags);
 
     let shares: Share[] = [];
     let percentages: Share[] | undefined;
@@ -701,14 +733,70 @@ export default function App({ initialBankInput = {} }: { initialBankInput?: Bank
       }
     }
 
+    if (schedule && schedule.mode !== 'once' && !isEditingExpense) {
+      let entries;
+      try { entries = expandSchedule(date, amt, schedule.mode, schedule.count); }
+      catch (cause) { setFormError((cause as Error).message); return false; }
+      const now = Date.now();
+      const created: Expense[] = entries.map((entry, idx) => {
+        const entryShares = splitMode === 'percent' && percentages
+          ? utils.percentShares(entry.amount, percentages)
+          : splitMode === 'custom' && schedule.mode === 'installment'
+            ? utils.percentShares(entry.amount, shares.map(s => ({ name: s.name, amount: (s.amount / amt) * 100 })))
+            : shares;
+        return {
+          id: 'e' + crypto.randomUUID(),
+          desc: scheduledDescription(desc, entry, schedule.mode).slice(0, 200),
+          amount: entry.amount,
+          payer,
+          participants,
+          splitMode,
+          shares: entryShares,
+          category: form.category || defaultExpenseCategory,
+          percentages,
+          date: entry.date,
+          createdAt: now + idx,
+          ...(cleanedTags ? { tags: cleanedTags } : {}),
+          ...(cleanedNotes ? { notes: cleanedNotes } : {}),
+        };
+      });
+      setIsSaving(true);
+      try {
+        for (const item of created) {
+          const meta = { id: crypto.randomUUID(), actor: myName, actorUid: currentDeviceUid(), at: item.createdAt, expected: null };
+          sync.enqueue(currentGroup.code, { type: 'expense.put', expense: item, meta });
+        }
+        const merged = sync.merge(ledgerRead.current(currentGroup.code) || storage.getGroup(currentGroup.code) || currentGroup);
+        setCurrentGroup(merged);
+        try { storage.saveGroup(merged.code, merged); } catch { showToast('紀錄已保存，顯示快取暫時無法更新'); }
+        showToast(`已建立 ${created.length} 期費用 · 已存到手機`);
+      } catch {
+        setFormError('此裝置無法保存資料，請確認儲存空間後再試；草稿尚未清除');
+        setIsSaving(false);
+        return false;
+      }
+      setIsSaving(false);
+      clearRecordDraft();
+      if (personal) focusSavedRecord(created[0].date);
+      setIsEditingExpense(false);
+      setSelectedExpense(null);
+      if (!keepOpen) toggleModal('addRecord', false);
+      return true;
+    }
+
+    const baseExpense = isEditingExpense && selectedExpense ? { ...selectedExpense } : {};
     const expense: Expense = {
-      ...(isEditingExpense && selectedExpense ? selectedExpense : {}),
+      ...baseExpense,
       id: isEditingExpense && selectedExpense ? selectedExpense.id : 'e' + crypto.randomUUID(),
       desc: desc.trim(), amount: utils.fromCents(utils.toCents(amt)), payer, participants, splitMode, shares,
       category: form.category || (isEditingExpense ? 'other' : defaultExpenseCategory),
       percentages,
-      date, createdAt: isEditingExpense && selectedExpense ? selectedExpense.createdAt : Date.now()
+      date, createdAt: isEditingExpense && selectedExpense ? selectedExpense.createdAt : Date.now(),
+      tags: cleanedTags,
+      notes: cleanedNotes,
     };
+    if (!cleanedTags) delete expense.tags;
+    if (!cleanedNotes) delete expense.notes;
 
     let updatedExpenses;
     if (isEditingExpense && selectedExpense) {
@@ -739,6 +827,7 @@ export default function App({ initialBankInput = {} }: { initialBankInput?: Bank
         participants: [...updated.members],
         splitMode: 'equal',
         customShares: {}, category: defaultExpenseCategory,
+        tags: [], notes: '',
       });
       const from = updated.members.includes(myName) ? myName : (updated.members[0] || '');
       setTfForm({ from, to: updated.members.find(name => name !== from) || '', amount: '', date: expense.date, note: '' });
@@ -754,12 +843,50 @@ export default function App({ initialBankInput = {} }: { initialBankInput?: Bank
     if(kind==='expense'){setCashflowEditor(null);if(!modals.addRecord)toggleModal('addRecord',true);}
     else{toggleModal('addRecord',false);setCashflowEditor({kind});}
   };
-  const saveCashflow=async(form:CashflowForm)=>{
+  const saveCashflow=async(form:CashflowForm, repeatMonths = 1)=>{
     if(!currentGroup||!personal||!cashflowEditor||isSaving)return false;
     setFormError('');let value:ReturnType<typeof cashflowValue>;
     try{value=cashflowValue(form);}catch(cause){setFormError((cause as Error).message);return false;}
     const original=cashflowEditor.record;
+    if (!original && repeatMonths >= 2) {
+      let entries;
+      try { entries = expandSchedule(value.date, value.amount, 'monthly', repeatMonths); }
+      catch (cause) { setFormError((cause as Error).message); return false; }
+      const now = Date.now();
+      const label = form.kind === 'income' ? '收入' : '儲蓄';
+      setIsSaving(true);
+      try {
+        for (const [idx, entry] of entries.entries()) {
+          const item: Income | Saving = {
+            ...value,
+            desc: scheduledDescription(value.desc, entry, 'monthly').slice(0, 200),
+            amount: entry.amount,
+            date: entry.date,
+            id: (form.kind === 'income' ? 'i' : 's') + crypto.randomUUID(),
+            createdAt: now + idx,
+          };
+          if (!item.tags) delete item.tags;
+          if (!item.notes) delete item.notes;
+          const meta = { id: crypto.randomUUID(), actor: myName, actorUid: currentDeviceUid(), at: item.createdAt, expected: null };
+          sync.enqueue(currentGroup.code, form.kind === 'income' ? { type: 'income.put', income: item, meta } : { type: 'saving.put', saving: item, meta });
+        }
+        const merged = sync.merge(ledgerRead.current(currentGroup.code) || storage.getGroup(currentGroup.code) || currentGroup);
+        setCurrentGroup(merged);
+        try { storage.saveGroup(merged.code, merged); } catch { showToast('紀錄已保存，顯示快取暫時無法更新'); }
+        showToast(`已建立 ${entries.length} 期${label} · 已存到手機`);
+        setCashflowEditor(null);
+        focusSavedRecord(entries[0].date);
+        return true;
+      } catch {
+        setFormError('此裝置無法保存資料，請確認儲存空間後再試');
+        return false;
+      } finally {
+        setIsSaving(false);
+      }
+    }
     const record={...original,...value,id:original?.id||(form.kind==='income'?'i':'s')+crypto.randomUUID(),createdAt:original?.createdAt||Date.now()};
+    if (!record.tags) delete record.tags;
+    if (!record.notes) delete record.notes;
     setIsSaving(true);
     const saved=await persistGroupMutation(currentGroup,form.kind==='income'?{type:'income.put',income:record}:{type:'saving.put',saving:record},(original?'已更新':'已新增')+(form.kind==='income'?'收入':'儲蓄'));
     setIsSaving(false);
@@ -932,7 +1059,7 @@ export default function App({ initialBankInput = {} }: { initialBankInput?: Bank
   function finishLedgerRemoval(code: string) {
     sync.forgetGroup(code);
     let message = '個人帳本已刪除';
-    try { cleanupDeletedLedger(localStorage, code); }
+    try { cleanupDeletedLedger(localStorage, code); localStorage.removeItem(budgetStorageKey(code)); void idbDeleteGroup(code); }
     catch { message = '雲端帳本已刪除；本機清理未完成，請重新載入 App'; }
     void accountSync.forgetLedger(code).catch(() => {});
     setMyGroups(storage.getMyGroups().filter(group => group.code !== code));
@@ -1028,7 +1155,7 @@ export default function App({ initialBankInput = {} }: { initialBankInput?: Bank
   const advancedFilterCount = Number(nonDefaultPeriod) + Number(!!recordCategory);
   const bankInputInBackground = !!statisticsDetail || bankInboxOpen || homeInboxSelect || !!cashflowEditor || !!selectedCashflow || Object.values(modals).some(Boolean);
 
-  if (bankInstallationOpen) return <><BankInstallation groups={myGroups} currentGroup={currentGroup} onClose={closeBankInstallation} onCreateLedger={() => { closeBankInstallation(); setNewGroupKind('personal'); setNewGroupName('日常記帳'); toggleModal('createGroup', true); }} />{updates.available && <div className="app-update-banner" role="status"><span className="text-xs">有新版可更新，安裝進度會保留</span><button type="button" className="btn btn-primary btn-sm shrink-0" onClick={() => appUpdates.update()}>更新</button></div>}</>;
+  if (bankInstallationOpen) return <Suspense fallback={lazyFallback}><BankInstallation groups={myGroups} currentGroup={currentGroup} onClose={closeBankInstallation} onCreateLedger={() => { closeBankInstallation(); setNewGroupKind('personal'); setNewGroupName('日常記帳'); toggleModal('createGroup', true); }} />{updates.available && <div className="app-update-banner" role="status"><span className="text-xs">有新版可更新，安裝進度會保留</span><button type="button" className="btn btn-primary btn-sm shrink-0" onClick={() => appUpdates.update()}>更新</button></div>}</Suspense>;
 
   return (
     <div className={`min-h-[100dvh] flex flex-col font-sans ${toast ? 'has-toast' : ''}`}>
@@ -1069,7 +1196,7 @@ export default function App({ initialBankInput = {} }: { initialBankInput?: Bank
                         <div className="min-w-0">
                           <div className="group-card-name">{g.name}</div>
                           <div className="group-card-meta">
-                            {isPersonalLedger(cached || g) ? '個人帳本' : '共用帳本'} · {cached ? `${homeExpenseCounts[g.code] ?? cached.expenses.length} 筆費用` : '開啟以載入帳目'}
+                            {isPersonalLedger(cached || g) ? '個人帳本' : '共用帳本'} · {cached ? `${sync.getStatus(g.code).pending > 0 ? cached.expenses.length : (homeExpenseCounts[g.code] ?? cached.expenses.length)} 筆費用` : '開啟以載入帳目'}
                           </div>
                         </div>
                         <div className="group-card-end">{isPersonalLedger(cached || g) ? <LockKeyhole size={16} aria-label="個人帳本" /> : <span className="group-card-code">{g.code}</span>}<ChevronRight size={16} aria-hidden="true" /></div>
@@ -1152,14 +1279,29 @@ export default function App({ initialBankInput = {} }: { initialBankInput?: Bank
                 </div>}
               </div>}
               {statsVisited && currentGroup && <div className="ledger-stats-page" hidden={activeTab!=='stats'}>
-                <div style={statisticsDetail ? {display:'none'} : undefined}><Statistics group={currentGroup} myName={myName} month={statsPeriod} onMonth={setStatsPeriod} onRecords={openStatisticsDetail}/></div>
-                {statisticsDetail && <React.Fragment key={JSON.stringify(statisticsDetail)}><StatisticsRecords group={currentGroup} myName={myName} detail={statisticsDetail} onBack={closeStatisticsDetail} onExpense={showExpenseDetail} onTransfer={showTransferDetail} onCashflow={showCashflowDetail}/></React.Fragment>}
+                <Suspense fallback={lazyFallback}>
+                  <div style={statisticsDetail ? {display:'none'} : undefined}><Statistics group={currentGroup} myName={myName} month={statsPeriod} onMonth={setStatsPeriod} onRecords={openStatisticsDetail}/></div>
+                  {statisticsDetail && <React.Fragment key={JSON.stringify(statisticsDetail)}><StatisticsRecords group={currentGroup} myName={myName} detail={statisticsDetail} onBack={closeStatisticsDetail} onExpense={showExpenseDetail} onTransfer={showTransferDetail} onCashflow={showCashflowDetail}/></React.Fragment>}
+                </Suspense>
               </div>}
                 <section className="ledger-records-page" hidden={activeTab!=='records'}>
                   {personal && !searchingAllDates && currentGroup && <RecordDateNavigator group={currentGroup} period={recordMonth} day={recordDay} view={recordView} months={memberMonths} onPeriod={selectRecordPeriod} onDay={day=>{setRecordDay(day);setRecordSearchAll(false);}} onView={selectRecordView} onToday={()=>{clearRecordFilters();selectRecordView('day');}}/>}
                   {personal && !searchingAllDates && <div className="personal-overview" data-daily={recordView==='day'}>
                     <div className="personal-overview-heading"><div className="stat-label">{recordView==='day' ? recordDateLabel(recordDay,utils.todayStr()) : recordMonth === utils.todayStr().slice(0,7) ? '本月收支' : recordMonth ? personalPeriodLabel(recordMonth)+'收支' : '累計收支'}</div><button type="button" className="btn btn-sm btn-ghost" onClick={openBankSettings} aria-label="銀行自動記帳設定"><Wallet size={15} aria-hidden="true"/>銀行設定</button></div>
                     {recordView==='day' ? <div className="day-finance-overview"><div><span>{recordCategory||recordSearch?'篩選支出':'當日支出'}</span><strong className="money"><span className="currency">NT$</span>{utils.fmt(utils.fromCents(selectedDayTotals.expenseCents))}</strong></div>{selectedDayTotals.incomeCents>0&&<div><span>收入</span><strong className="money finance-income"><span className="currency">NT$</span>{utils.fmt(utils.fromCents(selectedDayTotals.incomeCents))}</strong></div>}<p>{visibleRecordCount} 筆記錄{recordDay>utils.todayStr()?' · 預排記帳':''}</p></div> : <FinanceTotals incomeCents={personalIncomeTotal} expenseCents={personalTotal} balanceCents={personalIncomeTotal-personalTotal}/>}
+                    {overviewBudget && (
+                      <button type="button" className="overview-budget" onClick={() => { setStatsPeriod(overviewBudget.period); selectGroupTab('stats'); }}>
+                        <div className="overview-budget-top">
+                          <span>{overviewBudget.period === utils.todayStr().slice(0,7) ? '本月預算' : personalPeriodLabel(overviewBudget.period) + '預算'}</span>
+                          <span className={`money budget-${overviewBudget.status}`}>
+                            {overviewBudget.remainingCents >= 0 ? `剩 NT$ ${utils.fmt(utils.fromCents(overviewBudget.remainingCents))}` : `超支 NT$ ${utils.fmt(utils.fromCents(-overviewBudget.remainingCents))}`}
+                          </span>
+                        </div>
+                        <div className="budget-track budget-track-sm" aria-hidden="true">
+                          <div className={`budget-fill budget-${overviewBudget.status}`} style={{ width: `${Math.min(100, overviewBudget.ratio * 100)}%` }} />
+                        </div>
+                      </button>
+                    )}
                   </div>}
                   {personal && !searchingAllDates && <BankInboxCard compact updating={ledgerRead.retrying || ledgerRead.phase !== 'ready' || !syncStatus.connected} drafts={currentGroup?.bankInbox || []} sharedDrafts={currentGroup?.sharedInbox || []} onOpen={() => setBankInboxOpen(true)} />}
                   {!personal && !searchingAllDates && <button type="button" className="shared-sync-entry" onClick={() => toggleModal('groupSettings', true)}><span>{personalLink?.enabled && personalLink.mode === 'review' ? `我的分攤待確認 → ${myGroups.find(book => book.code === personalLink.targetCode)?.name || '個人帳本'}` : '把我的分攤同步到個人帳本'}</span><ChevronRight size={17} aria-hidden="true" /></button>}
@@ -1445,7 +1587,7 @@ export default function App({ initialBankInput = {} }: { initialBankInput?: Bank
 
         {modals.groupSettings && (
           <Modal title={personal ? '帳本設定' : '群組設定'} onClose={() => toggleModal('groupSettings', false)}>
-            {!personal && currentGroup && <PersonalLedgerSyncSettings group={currentGroup} myName={myName} books={myGroups} onAccount={() => { toggleModal('groupSettings', false); setAccountSettings(true); }} />}
+            {!personal && currentGroup && <Suspense fallback={lazyFallback}><PersonalLedgerSyncSettings group={currentGroup} myName={myName} books={myGroups} onAccount={() => { toggleModal('groupSettings', false); setAccountSettings(true); }} /></Suspense>}
             <button type="button" className="btn btn-primary w-full mb-4" onClick={openBankSettings}>銀行與卡片設定</button>
             <button type="button" className="btn w-full mb-4" onClick={() => { toggleModal('groupSettings', false); setAccountSettings(true); }}>帳本同步 · 連結 Safari 與桌面 App</button>
             <p className="text-xs text-ink-3 leading-relaxed mb-4">{personal ? '這是只有你能存取的個人帳本，可記錄日常支出並查看分類統計。先開啟「帳本同步」，換到 Safari 或新裝置時登入同一帳號即可存取原本帳本。未連結前請保留此 App 資料。' : currentGroup?.security ? (isOwner ? '你是此群組的群主。成員可記帳與編輯帳目；群組名稱及成員管理限群主。' : '你是群組成員，可記帳與編輯帳目；群組名稱及成員管理限群主。') : '這是舊版群組，尚未啟用身分綁定；現有記帳與邀請碼維持正常。安全升級須由管理者核對群主裝置，不能只用名字認領。'}</p>
@@ -1462,7 +1604,7 @@ export default function App({ initialBankInput = {} }: { initialBankInput?: Bank
               <button className="btn btn-ghost btn-sm" onClick={() => toggleModal('groupSettings', false)}>取消</button>
               <button className="btn btn-primary btn-sm" onClick={saveGroupSettings} disabled={isSaving || (!!currentGroup?.security && !isOwner)}>{isSaving ? '同步中…' : '儲存'}</button>
             </div>
-            {currentGroup && <HistoryLog group={currentGroup} />}
+            {currentGroup && <Suspense fallback={null}><HistoryLog group={currentGroup} /></Suspense>}
             {personal && isOwner && <div className="ledger-delete-entry"><p>刪除會移除這本個人帳本與所有記錄，下一步會再次確認。</p><button type="button" className="btn btn-danger w-full" onClick={() => { setDeleteError(''); setDeleteTarget(currentGroup); toggleModal('groupSettings', false); }}>刪除個人帳本</button></div>}
           </Modal>
         )}
@@ -1510,7 +1652,7 @@ export default function App({ initialBankInput = {} }: { initialBankInput?: Bank
             </>}
             </div>
             <RecordProvenance record={selectedExpense}/>
-            {currentGroup && <HistoryLog group={currentGroup} target={selectedExpense.id} />}
+            {currentGroup && <Suspense fallback={null}><HistoryLog group={currentGroup} target={selectedExpense.id} /></Suspense>}
             {personal && selectedExpense.sharedSource && <div className="shared-source-detail"><strong>來自 {selectedExpense.sharedSource.groupName}</strong><p>整筆 NT$ {utils.fmt(selectedExpense.sharedSource.totalAmount)} · {selectedExpense.sharedSource.payer}先付</p><p>{selectedExpense.sharedSource.confirmedAt ? '已確認入帳；你填的說明與分類會保留，來源更新時再送待確認。' : '舊版同步副本，可到共用帳本調整同步起始日期。'}</p></div>}
             {personal && currentGroup && possibleBankMatches(selectedExpense, currentGroup).map(bank => <div className="shared-match-notice" key={bank.id}><strong>這筆銀行入帳可能重複</strong><p>{bank.desc} · {bank.date}<br />已入帳 NT$ {utils.fmt(bank.amount)}，分攤 NT$ {utils.fmt(selectedExpense.amount)}</p>{bankMergeId === bank.id ? <><p>確認是同一筆消費後，銀行全額記錄將合併至分帳，個人支出只計入分攤金額。</p><div className="flex flex-col gap-2"><button type="button" className="btn btn-primary btn-sm" disabled={isSaving} onClick={() => void mergeBankExpense(bank.id, selectedExpense)}>確認同一筆，合併入帳</button><button type="button" className="btn btn-sm" onClick={() => setBankMergeId('')}>保留兩筆</button></div></> : <button type="button" className="btn btn-sm" onClick={() => setBankMergeId(bank.id)}>核對並合併</button>}</div>)}
             {formError && <p className="form-error" role="alert">{formError}</p>}
@@ -1555,7 +1697,7 @@ export default function App({ initialBankInput = {} }: { initialBankInput?: Bank
                 )}
               </div>
             </div>
-            {currentGroup && <HistoryLog group={currentGroup} target={selectedTransfer.id} />}
+            {currentGroup && <Suspense fallback={null}><HistoryLog group={currentGroup} target={selectedTransfer.id} /></Suspense>}
             <div className="flex flex-col gap-2 mt-2">
               <button className="btn btn-primary w-full" onClick={() => openEditTransfer(selectedTransfer)}>
                 編輯此筆轉帳
@@ -1567,11 +1709,17 @@ export default function App({ initialBankInput = {} }: { initialBankInput?: Bank
           </Modal>
         )}
       </>
-      {cashflowEditor&&currentGroup&&personal&&<React.Fragment key={cashflowEditor.kind+':'+(cashflowEditor.record?.id||'new')}><CashflowEditor code={currentGroup.code} myName={myName} entryDate={recordEntryDate} kind={cashflowEditor.kind} record={cashflowEditor.record} busy={isSaving} error={formError} clearError={()=>setFormError('')} onClose={()=>setCashflowEditor(null)} onKind={choosePersonalEntry} onSave={saveCashflow}/></React.Fragment>}
-      {selectedCashflow&&currentGroup&&personal&&<Modal title={selectedCashflow.kind==='income'?'收入詳情':'儲蓄詳情'} onClose={()=>setSelectedCashflow(null)}><h3 className="text-xl font-medium mb-3">{recordDescription(selectedCashflow.record,selectedCashflow.kind)}</h3><div className={`money text-2xl mb-4 ${selectedCashflow.kind==='income'?'finance-income':''}`}>NT$ {utils.fmt(selectedCashflow.record.amount)}</div><p className="text-sm mb-4">{utils.fmtDate(selectedCashflow.record.date)}</p>{selectedCashflow.kind==='saving'&&<p className="text-sm text-ink-2 mb-4">{'direction' in selectedCashflow.record&&selectedCashflow.record.direction==='in'?'從儲蓄轉回':'存入儲蓄'} · 資金移轉，不計入收入或消費支出</p>}<RecordProvenance record={selectedCashflow.record}/><HistoryLog group={currentGroup} target={selectedCashflow.record.id}/><div className="flex flex-col gap-2 mt-4"><button type="button" className="btn btn-primary" onClick={()=>{setCashflowEditor(selectedCashflow);setSelectedCashflow(null);setFormError('');}}>編輯這筆{selectedCashflow.kind==='income'?'收入':'儲蓄'}</button><button type="button" className="btn btn-danger" onClick={()=>void removeCashflow(selectedCashflow.record,selectedCashflow.kind)}>刪除這筆{selectedCashflow.kind==='income'?'收入':'儲蓄'}</button></div></Modal>}
-      {dataSettings && <DataSettings group={currentPage === 'group' ? currentGroup : null} onClose={() => setDataSettings(false)} onOpenBankInstallation={openBankInstallation} />}
-      {bankSettings && currentGroup && <Modal title="銀行與卡片設定" onClose={() => setBankSettings(false)}><React.Fragment key={currentGroup.code}><BankShortcutSettings group={currentGroup} /></React.Fragment></Modal>}
-      {accountSettings && <Modal title="連結原本帳本" onClose={() => { if (!accountSync.getSnapshot().busy) setAccountSettings(false); }}><AccountSyncSettings /></Modal>}
+      {cashflowEditor&&currentGroup&&personal&&<React.Fragment key={cashflowEditor.kind+':'+(cashflowEditor.record?.id||'new')}><CashflowEditor code={currentGroup.code} group={currentGroup} myName={myName} entryDate={recordEntryDate} kind={cashflowEditor.kind} record={cashflowEditor.record} busy={isSaving} error={formError} clearError={()=>setFormError('')} onClose={()=>setCashflowEditor(null)} onKind={choosePersonalEntry} onSave={saveCashflow}/></React.Fragment>}
+      {selectedCashflow&&currentGroup&&personal&&<Modal title={selectedCashflow.kind==='income'?'收入詳情':'儲蓄詳情'} onClose={()=>setSelectedCashflow(null)}><h3 className="text-xl font-medium mb-3">{recordDescription(selectedCashflow.record,selectedCashflow.kind)}</h3><div className={`money text-2xl mb-4 ${selectedCashflow.kind==='income'?'finance-income':''}`}>NT$ {utils.fmt(selectedCashflow.record.amount)}</div><p className="text-sm mb-4">{utils.fmtDate(selectedCashflow.record.date)}</p>{selectedCashflow.kind==='saving'&&<p className="text-sm text-ink-2 mb-4">{'direction' in selectedCashflow.record&&selectedCashflow.record.direction==='in'?'從儲蓄轉回':'存入儲蓄'} · 資金移轉，不計入收入或消費支出</p>}<RecordProvenance record={selectedCashflow.record}/><Suspense fallback={null}><HistoryLog group={currentGroup} target={selectedCashflow.record.id}/></Suspense><div className="flex flex-col gap-2 mt-4"><button type="button" className="btn btn-primary" onClick={()=>{setCashflowEditor(selectedCashflow);setSelectedCashflow(null);setFormError('');}}>編輯這筆{selectedCashflow.kind==='income'?'收入':'儲蓄'}</button><button type="button" className="btn btn-danger" onClick={()=>void removeCashflow(selectedCashflow.record,selectedCashflow.kind)}>刪除這筆{selectedCashflow.kind==='income'?'收入':'儲蓄'}</button></div></Modal>}
+      <Suspense fallback={null}>
+        {dataSettings && <DataSettings group={currentPage === 'group' ? currentGroup : null} onClose={() => setDataSettings(false)} onOpenBankInstallation={openBankInstallation} />}
+        {bankSettings && currentGroup && <Modal title="銀行與卡片設定" onClose={() => setBankSettings(false)}><React.Fragment key={currentGroup.code}><BankShortcutSettings group={currentGroup} /></React.Fragment></Modal>}
+        {accountSettings && <Modal title="連結原本帳本" onClose={() => { if (!accountSync.getSnapshot().busy) setAccountSettings(false); }}><AccountSyncSettings /></Modal>}
+        {bankInboxOpen && currentGroup && <PendingInbox group={currentGroup} myName={myName} onClose={() => setBankInboxOpen(false)} onSaved={(message, date, continued) => { if (!continued) { if (date) focusSavedRecord(date); showToast(message); } }} />}
+        {routingExpense&&currentGroup&&<SharedRouteFlow group={currentGroup} record={routingExpense} source="expense" onClose={()=>{setRoutingExpense(null);if(currentGroup.expenses.some(record=>record.id===routingExpense.id))toggleModal('expenseDetail',true);}} onSaved={message=>{setRoutingExpense(null);setSelectedExpense(null);showToast(message);}}/>}
+        {deleteTarget && <DeleteLedgerDialog group={deleteTarget} pending={sync.getStatus(deleteTarget.code).pending} connected={sync.getStatus(deleteTarget.code).connected} busy={isDeletingLedger} error={deleteError} onClose={() => { if (!deleteLock.current) setDeleteTarget(null); }} onConfirm={deletePersonalLedger} />}
+        {bankInputs[0] && !dataSettings && !bankSettings && !accountSettings && !deleteTarget && (!bankInputs[0].setup || !bankInputInBackground) && <React.Fragment key={bankInputs[0].key}>{bankInputs[0].setup ? <BankSetup setup={bankInputs[0].setup} groups={myGroups} currentGroup={currentGroup} onClose={() => setBankInputs(queue => queue.slice(1))} onCreateLedger={() => { setNewGroupKind('personal'); setNewGroupName('日常記帳'); toggleModal('createGroup', true); }} /> : <BankImport input={bankInputs[0]} background={bankInputInBackground} onClose={() => setBankInputs(queue => queue.slice(1))} onGroup={(group, name, date) => { if (!bankInputInBackground) enterGroup(group, name, date); }} onSaved={showToast} />}</React.Fragment>}
+      </Suspense>
       {queueOpen && currentGroup && <Modal title="同步狀態" onClose={() => setQueueOpen(false)}>
         <p role="status">{syncStatus.pending ? '已存到手機 · ' + (syncStatus.connected ? '等待雲端確認' : '連線後會自動上傳') : '已完成同步'}</p>
         <ul className="space-y-3 my-4">{new Outbox(localStorage).list().filter(item => item.groupCode === currentGroup.code).map(({id,change}) => {
@@ -1580,10 +1728,6 @@ export default function App({ initialBankInput = {} }: { initialBankInput?: Bank
           return <li className="rounded-2xl border border-line p-3" key={id}><strong>{actionLabel(change.type)}</strong><p>{record && ('desc' in record ? record.desc : record.note)} {record && 'NT$ ' + utils.fmt(record.amount)}{!record && ('name' in change ? change.name : changeEntityId(change))}</p>{at && <small>排入時間 {new Date(at).toLocaleString('zh-TW')} · 已等 {Math.max(0,Math.floor((queueClock-at)/60000))} 分鐘</small>}</li>;
         })}</ul>{syncStatus.reason && <p>{syncStatus.reason}</p>}{syncStatus.pending > 0 && <button className="btn" disabled={syncStatus.syncing || ledgerRead.retrying} onClick={retryPendingMutations}>重試同步</button>}</Modal>}
       {homeInboxSelect && <Modal title="選擇待確認帳本" onClose={() => setHomeInboxSelect(false)}><div className="space-y-3">{inboxBooks.map(item => <button type="button" className="btn w-full justify-between" key={item.book.code} onClick={() => { enterGroup(item.group, item.book.myName); setHomeInboxSelect(false); setBankInboxOpen(true); }}><span>{item.group.name}</span><span>{(item.group.bankInbox?.length || 0) + (item.group.sharedInbox?.length || 0)} 筆待確認</span></button>)}</div></Modal>}
-      {bankInboxOpen && currentGroup && <PendingInbox group={currentGroup} myName={myName} onClose={() => setBankInboxOpen(false)} onSaved={(message, date, continued) => { if (!continued) { if (date) focusSavedRecord(date); showToast(message); } }} />}
-      {routingExpense&&currentGroup&&<SharedRouteFlow group={currentGroup} record={routingExpense} source="expense" onClose={()=>{setRoutingExpense(null);if(currentGroup.expenses.some(record=>record.id===routingExpense.id))toggleModal('expenseDetail',true);}} onSaved={message=>{setRoutingExpense(null);setSelectedExpense(null);showToast(message);}}/>}
-      {deleteTarget && <DeleteLedgerDialog group={deleteTarget} pending={sync.getStatus(deleteTarget.code).pending} connected={sync.getStatus(deleteTarget.code).connected} busy={isDeletingLedger} error={deleteError} onClose={() => { if (!deleteLock.current) setDeleteTarget(null); }} onConfirm={deletePersonalLedger} />}
-      {bankInputs[0] && !dataSettings && !bankSettings && !accountSettings && !deleteTarget && (!bankInputs[0].setup || !bankInputInBackground) && <React.Fragment key={bankInputs[0].key}>{bankInputs[0].setup ? <BankSetup setup={bankInputs[0].setup} groups={myGroups} currentGroup={currentGroup} onClose={() => setBankInputs(queue => queue.slice(1))} onCreateLedger={() => { setNewGroupKind('personal'); setNewGroupName('日常記帳'); toggleModal('createGroup', true); }} /> : <BankImport input={bankInputs[0]} background={bankInputInBackground} onClose={() => setBankInputs(queue => queue.slice(1))} onGroup={(group, name, date) => { if (!bankInputInBackground) enterGroup(group, name, date); }} onSaved={showToast} />}</React.Fragment>}
       {updates.available && <div className="app-update-banner" role="status">
         <span className="text-xs">有新版可更新，待同步資料會保留</span><button type="button" className="btn btn-primary btn-sm shrink-0" onClick={() => appUpdates.update()}>更新</button>
       </div>}

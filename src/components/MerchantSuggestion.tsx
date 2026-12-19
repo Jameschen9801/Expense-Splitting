@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { requestMerchantSuggestion } from '../lib/bankBackgroundClient';
 import { categoryLabel } from '../lib/categories';
-import { merchantHabits, savedBankSuggestion, type BankGeminiSuggestion, type MerchantHabit, type MerchantSuggestion } from '../lib/merchantSuggestions';
+import { confidentHabitSuggestion, merchantHabits, savedBankSuggestion, type BankGeminiSuggestion, type MerchantHabit, type MerchantSuggestion } from '../lib/merchantSuggestions';
 import type { Expense } from '../types';
 
 export function MerchantSuggestionPanel({ owner, merchant, history, background, form, onApply, disabled }: {
@@ -17,7 +17,9 @@ export function MerchantSuggestionPanel({ owner, merchant, history, background, 
   const [manual, setManual] = useState<MerchantSuggestion | null>(null);
   const [error, setError] = useState('');
   const [timedOutJob, setTimedOutJob] = useState<number>();
-  const result = savedBankSuggestion(background, merchant) ?? manual;
+  const localHabit = confidentHabitSuggestion(merchant, merchantHabits(merchant, history));
+  const result = savedBankSuggestion(background, merchant) ?? manual ?? localHabit;
+  const fromLocalHabit = !savedBankSuggestion(background, merchant) && !manual && !!localHabit;
   const waiting = background?.state === 'running' && Date.now() - background.at < 35000 && timedOutJob !== background.at;
   const pending = !result && (waiting || (!!request && !error));
   useEffect(() => {
@@ -50,7 +52,7 @@ export function MerchantSuggestionPanel({ owner, merchant, history, background, 
   const applied = useful && (!result.category || result.category === form.category) && (!result.desc || result.desc === form.desc);
   const failed = error || background?.state === 'failed' || (background?.state === 'running' && !waiting && !pending);
   return <section className="shared-match-notice" aria-label="Gemini 記帳建議">
-    <strong>Gemini 建議 · {merchant}</strong>
+    <strong>{fromLocalHabit ? '歷史慣例建議' : 'Gemini 建議'} · {merchant}</strong>
     <div role="status">
       {pending && <p>正在取得建議…</p>}
       {error && <p>{error}</p>}

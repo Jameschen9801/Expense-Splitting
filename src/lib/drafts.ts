@@ -4,6 +4,8 @@ export type ExpenseForm = {
   desc: string; amount: string; date: string; payer: string;
   participants: string[]; splitMode: Expense['splitMode']; customShares: Record<string, string>;
   category?: ExpenseCategory;
+  tags?: string[];
+  notes?: string;
 };
 export type TransferForm = { from: string; to: string; amount: string; date: string; note: string };
 export type RecordDraft = {

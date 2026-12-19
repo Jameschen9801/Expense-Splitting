@@ -10,7 +10,7 @@ try { if (revision === 'local') revision = execFileSync('git', ['rev-parse', '--
 const version = revision + '-' + new Date().toISOString();
 
 export default defineConfig({
-    base: process.env.GITHUB_PAGES || process.env.GITHUB_ACTIONS ? '/Expense-Splitting/' : '/',
+    base: !process.env.CF_PAGES && (process.env.GITHUB_PAGES || process.env.GITHUB_ACTIONS) ? '/Expense-Splitting/' : '/',
     define: { __APP_VERSION__: JSON.stringify(version) },
     plugins: [react(), tailwindcss(), appShellPlugin(version)],
     resolve: {

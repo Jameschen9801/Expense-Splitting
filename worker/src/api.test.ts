@@ -255,9 +255,11 @@ test('拒絕把通知放網址、超長或帶額外操作的要求', async () =>
   assert.equal((await db.ref('groups/123456/bankInbox').get()).exists(), false);
 });
 test('只允許自己的 App 跨來源連線，原生捷徑無 Origin 仍可使用', async () => {
-  const preflight = await fetch(base + '/manage', { method: 'OPTIONS', headers: { Origin: 'https://jameschen9801.github.io', 'Access-Control-Request-Method': 'POST' } });
-  assert.equal(preflight.status, 204);
-  assert.equal(preflight.headers.get('access-control-allow-origin'), 'https://jameschen9801.github.io');
+  for (const allowed of ['https://jameschen9801.github.io', 'https://expense-splitting-app.pages.dev']) {
+    const preflight = await fetch(base + '/manage', { method: 'OPTIONS', headers: { Origin: allowed, 'Access-Control-Request-Method': 'POST' } });
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get('access-control-allow-origin'), allowed);
+  }
   const denied = await post('/capture', { mode: 'capture', text: notice }, { Origin: 'https://unrelated.example', 'X-Expense-Key': key });
   assert.equal(denied.status, 403);
   assert.equal((await db.ref('groups/123456/bankInbox').get()).exists(), false);
