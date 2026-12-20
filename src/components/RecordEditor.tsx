@@ -18,12 +18,13 @@ import type { BankGeminiSuggestion } from '../lib/merchantSuggestions';
 export type RecordSchedule = { mode: ScheduleMode; count: number };
 
 // Typing stays in this component instead of rerendering balances, filters and the group page.
-export function RecordEditor({ group, myName, initial, isSaving, error, clearError, onClose, onExpense, onTransfer, bankReview = false, sharedReview = false, draftOwner = myName, notice, entryDate = utils.todayStr(), reviewProgress, title, submitLabel, lockPayer = false, onRouteShared, onFormChange, linePayMerchant, suggestionMerchant, backgroundSuggestion }: {
+export function RecordEditor({ group, myName, initial, isSaving, error, clearError, onClose, onExpense, onTransfer, bankReview = false, sharedReview = false, persistDraft = true, draftOwner = myName, notice, entryDate = utils.todayStr(), reviewProgress, title, submitLabel, lockPayer = false, onRouteShared, onFormChange, linePayMerchant, suggestionMerchant, backgroundSuggestion }: {
   group: Group; myName: string; initial: RecordDraft; isSaving: boolean; error: string; clearError: () => void;
   onClose: () => void; onExpense: (form: ExpenseForm, keepOpen: boolean, schedule?: RecordSchedule) => Promise<boolean>;
   onTransfer: (form: TransferForm) => Promise<boolean>;
   bankReview?: boolean; draftOwner?: string;
   sharedReview?: boolean;
+  persistDraft?: boolean;
   notice?: ReactNode;
   entryDate?: string;
   reviewProgress?: {current:number;total:number;hasNext:boolean};
@@ -70,7 +71,7 @@ export function RecordEditor({ group, myName, initial, isSaving, error, clearErr
     tags: [], notes: '',
   });
   const writeDraft = () => {
-    if (finished.current) return;
+    if (!persistDraft || finished.current) return;
     const draft = latest.current;
     const standard = defaults();
     const changed = draft.expense.payer !== standard.payer || draft.expense.splitMode !== 'equal'
@@ -81,9 +82,9 @@ export function RecordEditor({ group, myName, initial, isSaving, error, clearErr
     new Drafts(localStorage).save(group.code, draftOwner, draft, !!changed);
   };
   useEffect(() => {
-    if (!finished.current) writer.current!.schedule(writeDraft);
+    if (persistDraft && !finished.current) writer.current!.schedule(writeDraft);
     onFormChange?.(expForm);
-  }, [expForm, tfForm, recordType]);
+  }, [expForm, tfForm, recordType, persistDraft]);
   useEffect(() => {
     const flush = (event?: Event) => {
       if (!writer.current!.flush() && event instanceof CustomEvent) event.detail.failed = true;

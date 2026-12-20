@@ -453,34 +453,13 @@ export default function App({ initialBankInput = {} }: { initialBankInput?: Bank
     setModals(prev => ({ ...prev, [key]: open }));
     setFormError('');
     if (key === 'addRecord' && open && currentGroup) {
-      const draft = new Drafts(localStorage).read(currentGroup.code, myName);
-      if (draft) {
-        const expense = currentGroup.expenses.find(item => item.id === draft.expenseId);
-        const transfer = currentGroup.transfers.find(item => item.id === draft.transferId);
-        if ((!draft.expenseId || expense) && (!draft.transferId || transfer)) {
-          setExpForm({ ...draft.expense,
-            payer: currentGroup.members.includes(draft.expense.payer) ? draft.expense.payer : (currentGroup.members[0] || ''),
-            participants: draft.expense.participants.filter(name => currentGroup.members.includes(name)),
-          });
-          setTfForm({ ...draft.transfer,
-            from: currentGroup.members.includes(draft.transfer.from) ? draft.transfer.from : (currentGroup.members[0] || ''),
-            to: currentGroup.members.includes(draft.transfer.to) ? draft.transfer.to : '',
-          });
-          setRecordType(draft.recordType);
-          setSelectedExpense(expense || null);
-          setSelectedTransfer(transfer || null);
-          setIsEditingExpense(!!expense);
-          setIsEditingTransfer(!!transfer);
-          showToast('已恢復上次未完成的記帳草稿');
-          return;
-        }
-        clearRecordDraft();
-      }
+      clearRecordDraft();
       if (!isEditingExpense) {
         setExpForm({
           desc: '', amount: '', date: recordEntryDate,
           payer: currentGroup.members.includes(myName) ? myName : (currentGroup.members[0] || ''),
-          participants: [...currentGroup.members], splitMode: 'equal', customShares: {}, category: defaultExpenseCategory
+          participants: [...currentGroup.members], splitMode: 'equal', customShares: {}, category: defaultExpenseCategory,
+          tags: [], notes: '',
         });
       }
       if (!isEditingTransfer) {
@@ -1578,7 +1557,7 @@ export default function App({ initialBankInput = {} }: { initialBankInput?: Bank
         )}
 
         {modals.addRecord && currentGroup && (
-          <RecordEditor group={currentGroup} myName={myName} entryDate={recordEntryDate}
+          <RecordEditor group={currentGroup} myName={myName} entryDate={recordEntryDate} persistDraft={false}
             notice={personal&&!isEditingExpense?<EntryKindTabs kind="expense" onKind={choosePersonalEntry}/>:undefined}
             initial={{ recordType, expense: expForm, transfer: tfForm, expenseId: isEditingExpense ? selectedExpense?.id : undefined, transferId: isEditingTransfer ? selectedTransfer?.id : undefined }}
             isSaving={isSaving} error={formError} clearError={() => setFormError('')}
